@@ -33,3 +33,8 @@ Play History and Song Record need no changes: use `template/v2/today_result.html
 daken's built-in updater reads Releases of `Cryto/inf_daken_counter_obsw-cryto` (not the official repo).
 Version scheme: official version plus a build number, e.g. `3.5.0.1`, `3.5.0.2`; after syncing official 3.6.0 the next build is `3.6.0.1`.
 To release: on GitHub go to Releases > Draft a new release, create the tag `v.<version>` (e.g. `v.3.5.0.2`) on branch `live-judge`, and publish. The Build Windows workflow writes the version into `version.txt`, builds, zips `inf_daken_counter/` as `inf_daken_counter.zip` and attaches it to that Release. daken then offers it on start (if auto-update is on) or via Help > check for updates. Tags need the `v.` prefix (the updater splits on it).
+
+## Automatic official updates
+
+`.github/workflows/sync-upstream.yml` runs daily (and by hand from the Actions tab). If dj-kata has a newer official release, it merges it into `live-judge`, sets the version to `<official>.1`, and dispatches the build, which publishes the Release. On a merge conflict it opens an issue and changes nothing. The build fails (and nothing is published) if live_judge, the updater repo or `template/cryto` are missing after a merge.
+Manual release: Actions > Build Windows > Run workflow on `live-judge` with `tag` = `v.<version>`.

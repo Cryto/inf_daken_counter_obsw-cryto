@@ -3,6 +3,11 @@ name: Build Windows
 # Cryto fork: builds the Windows distribution folder (cx_Freeze) so it can be downloaded from the run's artifacts.
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish, e.g. v.3.5.0.2 (empty = build only)'
+        required: false
+        default: ''
   # Publishing a GitHub Release (tag like v.3.5.0.1) builds and attaches inf_daken_counter.zip, which daken's updater downloads
   release:
     types: [published]
@@ -31,12 +36,23 @@ jobs:
 
       - uses: astral-sh/setup-uv@v5
 
-      # Release builds take their version from the release tag (v.3.5.0.1 -> 3.5.0.1)
-      - name: Set version from tag
-        if: github.event_name == 'release'
+      # Release builds take their version from the tag (v.3.5.0.1 -> 3.5.0.1)
+      - name: Resolve release tag
         env:
-          TAG: ${{ github.event.release.tag_name }}
-        run: echo "${TAG#v.}" > version.txt
+          TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+        run: |
+          if [ -n "$TAG" ]; then
+            case "$TAG" in v.*) ;; *) echo "tag must start with v. (got $TAG)"; exit 1;; esac
+            echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+            echo "${TAG#v.}" > version.txt
+          fi
+
+      # Safety check: fail the build if the custom changes were lost in a merge
+      - name: Check custom changes are still present
+        run: |
+          grep -q "live_judge" src/websocket_server.py
+          grep -q "inf_daken_counter_obsw-cryto" notes_counter.pyw
+          test -f template/cryto/judge.html
 
       # Song recognition code used by daken (see the "for developers" section of README.md)
       - name: Fetch inf-notebook
@@ -67,13 +83,21 @@ jobs:
           if-no-files-found: error
 
       - name: Zip for the updater
-        if: github.event_name == 'release'
+        if: env.RELEASE_TAG != ''
         shell: pwsh
         run: Compress-Archive -Path inf_daken_counter -DestinationPath inf_daken_counter.zip
 
-      - name: Attach zip to the Release
-        if: github.event_name == 'release'
+      - name: Publish the Release (or attach the zip to the one you drafted)
+        if: env.RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" inf_daken_counter.zip --clobber
+        run: |
+          # fail if the zip lacks the files the updater expects
+          unzip -l inf_daken_counter.zip | grep -q "inf_daken_counter/notes_counter.exe"
+          if [ "${{ github.event_name }}" = "release" ]; then
+            gh release upload "$RELEASE_TAG" inf_daken_counter.zip --clobber
+          else
+            gh release create "$RELEASE_TAG" inf_daken_counter.zip --target live-judge \
+              --title "daken-cryto ${RELEASE_TAG#v.}" \
+              --notes "Cryto custom build: official daken plus live judge counter and overlays. See CUSTOM_CHANGES.md."
+          fi

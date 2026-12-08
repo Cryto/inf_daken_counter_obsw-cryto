@@ -1,0 +1,73 @@
+name: Sync official daken
+
+# Daily: if dj-kata published a newer official release, merge it into live-judge,
+# set the version to <official>.1 and build + publish a Release (daken then offers the update).
+# On a merge conflict it opens an issue and changes nothing.
+on:
+  schedule:
+    - cron: '0 11 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPSTREAM: dj-kata/inf_daken_counter_obsw
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: live-judge
+          fetch-depth: 0
+
+      - name: Compare versions
+        id: v
+        run: |
+          up_tag=$(gh api repos/$UPSTREAM/releases/latest --jq .tag_name)
+          up_ver=${up_tag#v.}; up_ver=${up_ver#v}
+          base=$(tr -d '[:space:]' < version.txt | cut -d. -f1-3)
+          echo "official $up_ver, fork based on $base"
+          newest=$(printf '%s\n%s\n' "$up_ver" "$base" | sort -V | tail -1)
+          if [ "$up_ver" != "$base" ] && [ "$newest" = "$up_ver" ]; then
+            echo "new=true" >> "$GITHUB_OUTPUT"
+            echo "up_tag=$up_tag" >> "$GITHUB_OUTPUT"
+            echo "up_ver=$up_ver" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge official release
+        id: merge
+        if: steps.v.outputs.new == 'true'
+        run: |
+          git config user.name "daken-cryto sync"
+          git config user.email "actions@users.noreply.github.com"
+          git remote add upstream https://github.com/$UPSTREAM.git
+          git fetch upstream "refs/tags/${{ steps.v.outputs.up_tag }}:refs/tags/upstream-release"
+          if git merge --no-edit upstream-release -m "Merge official ${{ steps.v.outputs.up_ver }}"; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            git merge --abort
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open an issue on conflict
+        if: steps.v.outputs.new == 'true' && steps.merge.outputs.ok == 'false'
+        run: |
+          gh issue create --title "Official ${{ steps.v.outputs.up_ver }} conflicts with the custom changes" \
+            --body "The daily sync could not merge official release ${{ steps.v.outputs.up_tag }} into live-judge automatically. Nothing was changed. Merge it by hand (or ask Claude to), then run the 'Sync official daken' workflow again."
+
+      - name: Set version, push, build and release
+        if: steps.v.outputs.new == 'true' && steps.merge.outputs.ok == 'true'
+        run: |
+          new="${{ steps.v.outputs.up_ver }}.1"
+          echo "$new" > version.txt
+          git add version.txt
+          git commit -m "daken-cryto $new (official ${{ steps.v.outputs.up_ver }})"
+          git push origin live-judge
+          gh workflow run build-windows.yml --ref live-judge -f tag="v.$new"
