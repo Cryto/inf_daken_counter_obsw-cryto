@@ -97,7 +97,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # fail if the zip lacks the files the updater expects
-          unzip -l inf_daken_counter.zip | grep -q "inf_daken_counter/notes_counter.exe"
+          unzip -l inf_daken_counter.zip > zip_list.txt
+          grep -Eq "inf_daken_counter[/\\]notes_counter.exe" zip_list.txt
           if [ "${{ github.event_name }}" = "release" ]; then
             gh release upload "$RELEASE_TAG" inf_daken_counter.zip --clobber
           else
