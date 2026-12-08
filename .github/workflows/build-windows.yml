@@ -44,7 +44,7 @@ jobs:
           if [ -n "$TAG" ]; then
             # typed by hand in "Run workflow": accept v3.5.0.1 / 3.5.0.1 / v.3.5.0.1 and use v.3.5.0.1
             if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-              TAG="v.${TAG#v}"; TAG="v.${TAG#v.}"
+              TAG="${TAG#v}"; TAG="v.${TAG#.}"
             fi
             case "$TAG" in v.*) ;; *) echo "tag must start with v. (got $TAG)"; exit 1;; esac
             echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
