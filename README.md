@@ -188,4 +188,5 @@ Apache License 2.0に準じるものとします。
 - https://github.com/yuki-RAI01/RandomLaneAnalysis_OCR (レーン配置情報取得)
 
 # 連絡先
-Twitter: @cold_planet_
+元作者 Twitter: @cold_planet_  
+Cryto Edition Twitter: @jeremyjtsui

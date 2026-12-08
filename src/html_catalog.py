@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QScrollArea,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -37,10 +38,12 @@ class HtmlView:
     idle_display_options: bool = False
     oiv_layout_options: bool = False
     lane_number_options: bool = False
+    cryto: bool = False  # Cryto Edition views live in template/cryto/
 
     @property
     def source_name(self) -> str:
-        return f"infdc_{Path(self.filename).stem}"
+        prefix = "infdc_cryto_" if self.cryto else "infdc_"
+        return f"{prefix}{Path(self.filename).stem}"
 
     def title(self, language: str) -> str:
         return self.title_en if language == "en" else self.title_ja
@@ -106,6 +109,26 @@ HTML_VIEWS = (
         "column_log_cur_graph.html", "横並びダッシュボード", "Horizontal dashboard",
         "プレーログ・単曲履歴・グラフを横並びで表示", "Play log, song history, and graph side by side",
         4100, 440, "view-column-log-cur-graph.png",
+    ),
+)
+
+# Cryto Edition: overlays that work with the live_judge message of this fork.
+CRYTO_VIEWS = (
+    HtmlView(
+        "cryto/judge.html", "リアルタイム判定カウンタ", "Live judge counter",
+        "PG/GR/GD/BD/PR/CBを1ノーツごとに更新 (Cryto Edition)",
+        "PG/GR/GD/BD/PR/CB counts that update on every note (Cryto Edition)",
+        350, 115, cryto=True,
+    ),
+    HtmlView(
+        "cryto/graph.html", "判定バーグラフ(旧スタイル)", "Judge bar (old style)",
+        "旧daken風の判定割合バー", "Judge ratio bar in the old daken style",
+        500, 180, cryto=True,
+    ),
+    HtmlView(
+        "cryto/gauge.html", "ゲージ種別表示", "Gauge type",
+        "選択中のゲージ種別(PGreat)", "Selected gauge type (PGreat)",
+        400, 100, cryto=True,
     ),
 )
 
@@ -513,10 +536,22 @@ class HtmlCatalogWindow(QWidget):
         guide.setStyleSheet("font-size: 14px; padding: 2px 4px 8px 4px;")
         outer_layout.addWidget(guide)
 
+        self.cards = []
+        tabs = QTabWidget()
+        tabs.addTab(
+            self._build_tab(HTML_VIEWS, template_dir, server_port, server_running, language),
+            "Daken" if language == "en" else "daken",
+        )
+        tabs.addTab(
+            self._build_tab(CRYTO_VIEWS, template_dir, server_port, server_running, language),
+            "Cryto Edition",
+        )
+        outer_layout.addWidget(tabs)
+
+    def _build_tab(self, views, template_dir, server_port, server_running, language):
         scroll_area = QScrollArea()
         scroll_area.setWidgetResizable(True)
         scroll_area.setFrameShape(QFrame.Shape.NoFrame)
-        outer_layout.addWidget(scroll_area)
 
         contents = QWidget()
         grid = QGridLayout(contents)
@@ -524,8 +559,7 @@ class HtmlCatalogWindow(QWidget):
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(10)
         grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
-        self.cards = []
-        for index, view in enumerate(HTML_VIEWS):
+        for index, view in enumerate(views):
             card = HtmlViewCard(
                 view,
                 template_dir,
@@ -536,6 +570,7 @@ class HtmlCatalogWindow(QWidget):
             self.cards.append(card)
             grid.addWidget(card, index // 2, index % 2)
         scroll_area.setWidget(contents)
+        return scroll_area
 
     def apply_port(self):
         requested_port = self.port_spin.value()
