@@ -1,0 +1,193 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Player information (Cryto Edition)</title>
+<!--
+  Player card for OBS: name, ID, Dan and controller setup (button, switch, switch weight, spring weight).
+
+  The values come from player_info.json in this folder, written by the
+  "Player Information" tab of daken's OBS Templates window (File > OBS templates).
+  The page re-reads the file every 2 seconds, so changes show up in OBS without re-adding the source.
+  Empty fields are hidden.
+
+  player_info.json:
+    {"lang": "en" | "ja", "name": "", "id": "", "dan": "", "button": "", "switch": "",
+     "switch_weight": "", "spring_weight": ""}
+  dan: "1".."10", "chuden", "kaiden" or free text.
+
+  Optional URL query (overrides the file): ?lang=ja&name=...&id=...&dan=10&button=...&switch=...&switch_weight=45&spring_weight=30
+-->
+<style>
+:root {
+	--accent: #b388ff;
+	--accent2: #ff8ad8;
+	--panel: rgba(22, 15, 40, 0.86);
+	--text: #f4eeff;
+	--muted: #b9a9dc;
+}
+html, body { margin: 0; background: rgba(0, 0, 0, 0); overflow: hidden; }
+body {
+	font-family: "Segoe UI", "Meiryo", "Yu Gothic UI", sans-serif;
+	color: var(--text);
+}
+#card {
+	position: relative;
+	box-sizing: border-box;
+	width: 620px;
+	margin: 10px;
+	padding: 22px 26px 20px 26px;
+	border-radius: 22px;
+	background:
+		radial-gradient(120% 140% at 0% 0%, rgba(179, 136, 255, 0.28), rgba(179, 136, 255, 0) 55%),
+		radial-gradient(90% 120% at 100% 100%, rgba(255, 138, 216, 0.20), rgba(255, 138, 216, 0) 60%),
+		var(--panel);
+	border: 2px solid transparent;
+	background-clip: padding-box;
+	box-shadow: 0 0 0 2px rgba(179, 136, 255, 0.55), 0 8px 26px rgba(0, 0, 0, 0.55), 0 0 22px rgba(179, 136, 255, 0.35);
+}
+#head { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+#who { min-width: 0; }
+#tag {
+	font-size: 13px; letter-spacing: 3px; text-transform: uppercase; color: var(--muted);
+}
+#name {
+	font-size: 44px; font-weight: 800; line-height: 1.15; margin-top: 2px;
+	white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 400px;
+	background: linear-gradient(90deg, #ffffff 0%, #e2d3ff 55%, #ffc6f0 100%);
+	-webkit-background-clip: text; background-clip: text; color: transparent;
+	filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.6));
+}
+#id {
+	display: inline-block; margin-top: 8px; padding: 3px 14px; border-radius: 999px;
+	font-size: 18px; letter-spacing: 2px; font-variant-numeric: tabular-nums;
+	background: rgba(179, 136, 255, 0.18); border: 1px solid rgba(179, 136, 255, 0.55);
+}
+#id b { color: var(--muted); font-weight: 600; margin-right: 8px; letter-spacing: 1px; font-size: 13px; }
+#dan {
+	flex: none; text-align: center; padding: 10px 22px 12px 22px; border-radius: 16px;
+	background: linear-gradient(160deg, #fff3b0 0%, #ffc94d 45%, #ff9d3d 100%);
+	color: #3b2200; box-shadow: 0 0 18px rgba(255, 190, 80, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+#dan small { display: block; font-size: 12px; letter-spacing: 3px; font-weight: 700; opacity: 0.75; }
+#dan span { display: block; font-size: 30px; font-weight: 900; line-height: 1.1; white-space: nowrap; }
+#divider {
+	height: 2px; margin: 16px 0 14px 0; border-radius: 2px;
+	background: linear-gradient(90deg, rgba(179, 136, 255, 0), rgba(179, 136, 255, 0.9), rgba(255, 138, 216, 0.9), rgba(255, 138, 216, 0));
+}
+#setup-title { font-size: 13px; letter-spacing: 3px; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+#tiles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.tile {
+	padding: 8px 14px 9px 14px; border-radius: 12px; min-width: 0;
+	background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.tile .k { font-size: 12px; letter-spacing: 1px; color: var(--muted); }
+.tile .v { font-size: 22px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="card">
+	<div id="head">
+		<div id="who">
+			<div id="tag"></div>
+			<div id="name"></div>
+			<div id="id" class="hidden"><b id="idlabel"></b><span id="idval"></span></div>
+		</div>
+		<div id="dan" class="hidden"><small id="danlabel"></small><span id="danval"></span></div>
+	</div>
+	<div id="setup">
+		<div id="divider"></div>
+		<div id="setup-title"></div>
+		<div id="tiles">
+			<div class="tile" id="t-button"><div class="k"></div><div class="v"></div></div>
+			<div class="tile" id="t-switch"><div class="k"></div><div class="v"></div></div>
+			<div class="tile" id="t-switch_weight"><div class="k"></div><div class="v"></div></div>
+			<div class="tile" id="t-spring_weight"><div class="k"></div><div class="v"></div></div>
+		</div>
+	</div>
+</div>
+<script>
+(function () {
+	var q = new URLSearchParams(window.location.search);
+
+	var T = {
+		ja: {tag: 'プレイヤー', id: 'IIDX ID', dan: '段位', setup: 'セットアップ',
+			button: 'ボタン', 'switch': 'スイッチ', switch_weight: 'スイッチ荷重', spring_weight: 'スプリング荷重'},
+		en: {tag: 'Player', id: 'IIDX ID', dan: 'DAN', setup: 'Setup',
+			button: 'Button', 'switch': 'Switch', switch_weight: 'Switch weight', spring_weight: 'Spring weight'}
+	};
+	var JA_NUM = ['', '初段', '二段', '三段', '四段', '五段', '六段', '七段', '八段', '九段', '十段'];
+	var EN_ORD = ['', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th'];
+
+	function danText(d, lang) {
+		d = String(d || '').trim();
+		var k = d.toLowerCase();
+		var n = parseInt(k, 10);
+		if (/^\d+$/.test(k) && n >= 1 && n <= 10) return lang === 'ja' ? JA_NUM[n] : EN_ORD[n] + ' Dan';
+		if (k === 'chuden') return lang === 'ja' ? '中伝' : 'Chuden';
+		if (k === 'kaiden') return lang === 'ja' ? '皆伝' : 'Kaiden';
+		return d;
+	}
+
+	function grams(v) {
+		v = String(v || '').trim();
+		if (!v) return '';
+		return /^[\d.]+$/.test(v) ? v + ' g' : v;
+	}
+
+	function setHidden(el, hidden) { el.classList.toggle('hidden', hidden); }
+
+	function render(d) {
+		var lang = (q.get('lang') || d.lang || 'en') === 'ja' ? 'ja' : 'en';
+		function val(key) { return (q.get(key) !== null ? q.get(key) : (d[key] || '')).toString().trim(); }
+		var t = T[lang];
+		document.documentElement.lang = lang;
+		document.getElementById('tag').textContent = t.tag;
+		var name = val('name');
+		var nameEl = document.getElementById('name');
+		nameEl.textContent = name;
+		setHidden(nameEl, !name);
+		var id = val('id');
+		document.getElementById('idlabel').textContent = t.id;
+		document.getElementById('idval').textContent = id;
+		setHidden(document.getElementById('id'), !id);
+		var dan = danText(val('dan'), lang);
+		document.getElementById('danlabel').textContent = t.dan;
+		document.getElementById('danval').textContent = dan;
+		setHidden(document.getElementById('dan'), !dan);
+
+		var values = {
+			button: val('button'),
+			'switch': val('switch'),
+			switch_weight: grams(val('switch_weight')),
+			spring_weight: grams(val('spring_weight'))
+		};
+		var any = false;
+		Object.keys(values).forEach(function (k) {
+			var tile = document.getElementById('t-' + k);
+			tile.querySelector('.k').textContent = t[k];
+			tile.querySelector('.v').textContent = values[k];
+			setHidden(tile, !values[k]);
+			if (values[k]) any = true;
+		});
+		document.getElementById('setup-title').textContent = t.setup;
+		setHidden(document.getElementById('setup'), !any);
+	}
+
+	var last = null;
+	function load() {
+		fetch('player_info.json?_=' + Date.now(), {cache: 'no-store'})
+			.then(function (r) { return r.ok ? r.json() : {}; })
+			.catch(function () { return {}; })
+			.then(function (d) {
+				var s = JSON.stringify(d);
+				if (s !== last) { last = s; render(d); }
+			});
+	}
+	load();
+	setInterval(load, 2000);
+})();
+</script>
+</body>
+</html>

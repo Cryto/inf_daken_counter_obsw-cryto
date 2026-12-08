@@ -37,3 +37,6 @@ site/
 .codex-venv/
 to_bin
 .venv/
+
+# per-user player card data written by the catalog window
+template/cryto/player_info.json

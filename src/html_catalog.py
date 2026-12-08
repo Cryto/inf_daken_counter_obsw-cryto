@@ -1,6 +1,7 @@
 """OBSへドラッグできるHTMLテンプレートのカタログ。"""
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import sys
 
@@ -9,10 +10,14 @@ from PySide6.QtGui import QDrag, QMouseEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QRadioButton,
@@ -130,6 +135,20 @@ CRYTO_VIEWS = (
         "選択中のゲージ種別(PGreat)", "Selected gauge type (PGreat)",
         400, 100, cryto=True,
     ),
+)
+
+PLAYER_INFO_VIEW = HtmlView(
+    "cryto/player_info.html", "プレイヤー情報カード", "Player information card",
+    "名前・ID・段位・使用デバイスのカード (Cryto Edition)",
+    "Name, ID, Dan and controller setup card (Cryto Edition)",
+    660, 360, "view-cryto-player-info.png", cryto=True,
+)
+
+# value stored in player_info.json -> (Japanese label, English label)
+PLAYER_DANS = (
+    [("", ("(なし)", "(none)"))]
+    + [(str(n), (f"{'初二三四五六七八九十'[n - 1]}段" if n > 1 else "初段", f"{n}")) for n in range(1, 11)]
+    + [("chuden", ("中伝", "Chuden")), ("kaiden", ("皆伝", "Kaiden"))]
 )
 
 
@@ -546,6 +565,9 @@ class HtmlCatalogWindow(QWidget):
             self._build_tab(CRYTO_VIEWS, template_dir, server_port, server_running, language),
             "Cryto Edition",
         )
+        self.player_info_tab = PlayerInfoTab(template_dir, server_port, server_running, language)
+        self.cards.append(self.player_info_tab.card)
+        tabs.addTab(self.player_info_tab, "Player Information" if language == "en" else "プレイヤー情報")
         outer_layout.addWidget(tabs)
 
     def _build_tab(self, views, template_dir, server_port, server_running, language):
@@ -613,3 +635,124 @@ class HtmlCatalogWindow(QWidget):
             f"color: {semantic_text_color('warning')}; padding: 0 4px 6px 4px;"
         )
         self.update_port_status()
+
+
+class PlayerInfoTab(QWidget):
+    """Form for the player information card (template/cryto/player_info.html).
+
+    The values are saved to template/cryto/player_info.json, which the card re-reads every
+    2 seconds, so edits show up in OBS without adding the source again.
+    """
+
+    FIELDS = ("name", "id", "dan", "button", "switch", "switch_weight", "spring_weight")
+
+    def __init__(self, template_dir: Path, server_port: int, server_running: bool, language: str, parent=None):
+        super().__init__(parent)
+        en = language == "en"
+        self.json_path = Path(template_dir) / "cryto" / "player_info.json"
+        self.card_language = "en" if en else "ja"
+        self._loading = True
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 10, 10, 10)
+
+        form = QFormLayout()
+        self.lang_combo = QComboBox()
+        self.lang_combo.addItem("English", "en")
+        self.lang_combo.addItem("日本語", "ja")
+        form.addRow("Card language:" if en else "カードの言語:", self.lang_combo)
+        self.name_edit = QLineEdit()
+        form.addRow("Name:" if en else "名前:", self.name_edit)
+        self.id_edit = QLineEdit()
+        self.id_edit.setPlaceholderText("1234-5678")
+        form.addRow("IIDX ID:", self.id_edit)
+        self.dan_combo = QComboBox()
+        for value, (label_ja, label_en) in PLAYER_DANS:
+            if value.isdigit():
+                label_en = f"{label_en}{'st nd rd'.split()[int(value) - 1] if int(value) < 4 else 'th'} Dan"
+            self.dan_combo.addItem(label_en if en else label_ja, value)
+        form.addRow("Dan:" if en else "段位:", self.dan_combo)
+        self.button_edit = QLineEdit()
+        form.addRow("Setup - Button:" if en else "セットアップ - ボタン:", self.button_edit)
+        self.switch_edit = QLineEdit()
+        form.addRow("Setup - Switch:" if en else "セットアップ - スイッチ:", self.switch_edit)
+        self.switch_weight = QDoubleSpinBox()
+        self.spring_weight = QDoubleSpinBox()
+        for spin in (self.switch_weight, self.spring_weight):
+            spin.setRange(0, 200)
+            spin.setDecimals(1)
+            spin.setSingleStep(1)
+            spin.setSuffix(" g")
+            spin.setSpecialValueText("-")  # 0 = not set (hidden on the card)
+        form.addRow("Setup - Switch weight (g):" if en else "セットアップ - スイッチ荷重 (g):", self.switch_weight)
+        form.addRow("Setup - Spring weight (g):" if en else "セットアップ - スプリング荷重 (g):", self.spring_weight)
+        layout.addLayout(form)
+
+        hint = QLabel(
+            "Changes are saved automatically and appear in OBS within a few seconds. Empty fields are hidden."
+            if en
+            else "変更は自動保存され、数秒以内にOBSへ反映されます。空欄の項目は表示されません。"
+        )
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        self.card = HtmlViewCard(PLAYER_INFO_VIEW, template_dir, server_port, server_running, language)
+        layout.addWidget(self.card)
+        layout.addStretch()
+
+        self.load()
+        self._loading = False
+        for widget in (self.name_edit, self.id_edit, self.button_edit, self.switch_edit):
+            widget.textChanged.connect(self.save)
+        for widget in (self.lang_combo, self.dan_combo):
+            widget.currentIndexChanged.connect(self.save)
+        for widget in (self.switch_weight, self.spring_weight):
+            widget.valueChanged.connect(self.save)
+
+    @staticmethod
+    def _grams(value: float) -> str:
+        return "" if value <= 0 else f"{value:g}"
+
+    def values(self) -> dict:
+        return {
+            "lang": self.lang_combo.currentData(),
+            "name": self.name_edit.text().strip(),
+            "id": self.id_edit.text().strip(),
+            "dan": self.dan_combo.currentData(),
+            "button": self.button_edit.text().strip(),
+            "switch": self.switch_edit.text().strip(),
+            "switch_weight": self._grams(self.switch_weight.value()),
+            "spring_weight": self._grams(self.spring_weight.value()),
+        }
+
+    def load(self):
+        try:
+            data = json.loads(self.json_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        index = self.lang_combo.findData(data.get("lang", self.card_language))
+        self.lang_combo.setCurrentIndex(max(index, 0))
+        self.name_edit.setText(str(data.get("name", "")))
+        self.id_edit.setText(str(data.get("id", "")))
+        index = self.dan_combo.findData(str(data.get("dan", "")))
+        self.dan_combo.setCurrentIndex(max(index, 0))
+        self.button_edit.setText(str(data.get("button", "")))
+        self.switch_edit.setText(str(data.get("switch", "")))
+        for spin, key in ((self.switch_weight, "switch_weight"), (self.spring_weight, "spring_weight")):
+            try:
+                spin.setValue(float(data.get(key) or 0))
+            except ValueError:
+                spin.setValue(0)
+
+    def save(self, *_):
+        if self._loading:
+            return
+        try:
+            self.json_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.json_path.with_suffix(".json.tmp")
+            tmp_path.write_text(
+                json.dumps(self.values(), ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            tmp_path.replace(self.json_path)
+        except OSError:
+            pass
