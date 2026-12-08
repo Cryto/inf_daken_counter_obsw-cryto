@@ -3,9 +3,10 @@ name: Build Windows
 # Cryto fork: builds the Windows distribution folder (cx_Freeze) so it can be downloaded from the run's artifacts.
 on:
   workflow_dispatch:
+  # Publishing a GitHub Release (tag like v.3.5.0.1) builds and attaches inf_daken_counter.zip, which daken's updater downloads
+  release:
+    types: [published]
   push:
-    # a tag like v.3.5.0.1 also publishes a GitHub Release (what daken's updater reads)
-    tags: ['v.*']
     branches: [live-judge]
     paths:
       - 'notes_counter.pyw'
@@ -30,10 +31,12 @@ jobs:
 
       - uses: astral-sh/setup-uv@v5
 
-      # Release builds take their version from the tag (v.3.5.0.1 -> 3.5.0.1)
+      # Release builds take their version from the release tag (v.3.5.0.1 -> 3.5.0.1)
       - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v.')
-        run: echo "${GITHUB_REF_NAME#v.}" > version.txt
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: echo "${TAG#v.}" > version.txt
 
       # Song recognition code used by daken (see the "for developers" section of README.md)
       - name: Fetch inf-notebook
@@ -64,15 +67,13 @@ jobs:
           if-no-files-found: error
 
       - name: Zip for the updater
-        if: startsWith(github.ref, 'refs/tags/v.')
+        if: github.event_name == 'release'
         shell: pwsh
         run: Compress-Archive -Path inf_daken_counter -DestinationPath inf_daken_counter.zip
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v.')
+      - name: Attach zip to the Release
+        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" inf_daken_counter.zip \
-            --title "daken-cryto ${GITHUB_REF_NAME#v.}" \
-            --notes "Cryto custom build: official daken plus live judge counter and overlays in template/cryto. See CUSTOM_CHANGES.md."
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" inf_daken_counter.zip --clobber

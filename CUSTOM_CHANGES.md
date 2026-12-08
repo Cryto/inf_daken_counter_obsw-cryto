@@ -32,4 +32,4 @@ Play History and Song Record need no changes: use `template/v2/today_result.html
 
 daken's built-in updater reads Releases of `Cryto/inf_daken_counter_obsw-cryto` (not the official repo).
 Version scheme: official version plus a build number, e.g. `3.5.0.1`, `3.5.0.2`; after syncing official 3.6.0 the next build is `3.6.0.1`.
-To release: push a tag `v.<version>` (e.g. `v.3.5.0.2`). The Build Windows workflow writes the version into `version.txt`, builds, zips `inf_daken_counter/` as `inf_daken_counter.zip` and publishes a GitHub Release. daken then offers it on start (if auto-update is on) or via Help > check for updates.
+To release: on GitHub go to Releases > Draft a new release, create the tag `v.<version>` (e.g. `v.3.5.0.2`) on branch `live-judge`, and publish. The Build Windows workflow writes the version into `version.txt`, builds, zips `inf_daken_counter/` as `inf_daken_counter.zip` and attaches it to that Release. daken then offers it on start (if auto-update is on) or via Help > check for updates. Tags need the `v.` prefix (the updater splits on it).
