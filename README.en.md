@@ -78,21 +78,21 @@ For image saving settings, see [here](docs/image-save.md). For previews and the 
 The manual also covers the [tabs of the settings screen](docs/settings.md) and the [screen capture / Spout setup steps](docs/capture.md).
 [Voice guidance](docs/settings.md#voice-guidance) and [overlays on the game screen](docs/settings.md#overlay) include the steps to get started, the setting items, and how to check things when nothing is displayed or played.
 
-With "Offset included in today's results" under "Data display settings" on the "Additional settings" tab, you can specify how many hours before the start time results are still counted as today's results. Example: if you set it to 4 hours and start the app at 20:00, everything from 16:00 onward is included. The port used for data display can also be changed in the same section. The image save destination can be set on the "Image saving" tab.
+With "Today's results offset" under "Data display settings" on the "Additional Settings" tab, you can specify how many hours before the start time results are still counted as today's results. Example: if you set it to 4 hours and start the app at 20:00, everything from 16:00 onward is included. The port used for data display can also be changed in the same section. The image save destination can be set on the "Image saving" tab.
 
 ## Game screen capture and automatic OBS control
 For new settings, the default screen capture method is "Direct capture (GDI)" (formerly "Direct capture (old method)").
 Capture methods you already selected in existing settings are kept.
-Automatic OBS control uses the image from the method chosen under "Game screen capture" for its detection.
-With direct capture or Spout, the capture source is shown under "Monitored image" in the OBS control settings, and you do not need to specify a monitored source in OBS.
+Automatic OBS control uses the image from the method chosen under "Game Screen Capture" for its detection.
+With direct capture or Spout, the capture source is shown under "Image for Screen Detection" in the OBS control settings, and you do not need to specify a monitored source in OBS.
 Switching OBS scenes and operating sources requires a separate OBS WebSocket connection.
-If you turn OFF "Enable OBS WebSocket integration" at the top of the OBS control settings, the integration stops while your password and control settings are kept. Screen capture via OBS WebSocket is also stopped.
-The smartphone server, HTTP port, and display NIC can be changed under "Smartphone integration (HTTP server) settings" in the additional settings.
+If you turn OFF "Enable OBS WebSocket integration" at the top of the OBS Control Settings, the integration stops while your password and control settings are kept. Screen capture via OBS WebSocket is also stopped.
+The smartphone server, HTTP port, and display NIC can be changed under "Mobile Integration (HTTP Server)" in the additional settings.
 The sources to show, hide, and auto-save are still selected from the sources in OBS.
 
 ## RANDOM layout recognition (SP / Spout)
-Choose Spout under "Game screen capture" in "Basic settings", then enable recognition on the "RANDOM lane recognition" tab.
-Use 1920×1080 game video, and set the `templates` folder created with the original RandomLaneAnalysis_OCR as the "Layout recognition template folder".
+Choose Spout under "Game Screen Capture" in "Basic settings", then enable recognition on the "RANDOM Lane Recognition" tab.
+Use 1920×1080 game video, and set the `templates` folder created with the original RandomLaneAnalysis_OCR as the "Lane recognition template folder".
 The files `SCRATCH.png`, `GET_READY.png`, `OP_CURRENT_SCORE.png`, `Op.MIRROR.png`, `Op.RANDOM.png`, `Op.R-.png` and `Op.S-.png` are used. The images are not copied; they are read from the specified folder.
 The layout option is recognized from templates on the play screen, and recording and analysis start after GET READY has been confirmed as shown and as gone for 3 frames each. It does not depend on this app's option screen recognition. If templates are missing or nothing is recognized, nothing is recorded. The templates are reloaded when you save the settings.
 If you register chart data with REGULAR or MIRROR, the RANDOM and R-RANDOM layouts of the same chart can be analyzed.
@@ -100,7 +100,7 @@ If the song or chart recognized on the song select screen and on the result scre
 Registration completes at the end of a play in which all lanes appeared and the layout could be identified uniquely, and only the event sequence needed for identification is saved. Charts that are already registered can also be acquired again with REGULAR or MIRROR, and the data is replaced only when there is a difference in the range of the required event sequence. Older data that contains extra events is shortened to the required length the next time it is acquired again. The analysis narrows down 5040 candidates event by event and decides as soon as one candidate remains. It does not use a minimum event count or a match rate.
 Because the event sequence now starts after GET READY disappears, previously registered data is kept, but it must be registered again with REGULAR or MIRROR.
 
-If you check "Change default settings" on the "RANDOM lane recognition" tab, you can edit the top edge (Y within the ROI) and the height of the detection band separately for 1P and 2P. The initial values are top 55 and height 20px. Saved values are kept, but to prevent accidental changes, editing is locked every time you open the settings screen.
+If you check "Change default settings" on the "RANDOM Lane Recognition" tab, you can edit the top edge (Y within the ROI) and the height of the detection band separately for 1P and 2P. The initial values are top 55 and height 20px. Saved values are kept, but to prevent accidental changes, editing is locked every time you open the settings screen.
 The height ranges from 1 to 300px. If it is too large, nearby notes may no longer be distinguishable.
 Changes to the detection band apply from the next play, and chart data must be registered again with REGULAR or MIRROR using the changed band.
 If you restore the initial values, the earlier chart data can be used again.
@@ -137,7 +137,7 @@ From "RESULT IMAGES" on the HTTP server or from the play history, you can also c
 Result images captured while the app is running are kept in a dedicated temporary folder. Only images you saved manually, as before, and images that meet the auto-save conditions are saved to the normal image save destination.
 The mosaic, cut, and statistics settings from the image saving settings are also applied to temporary images.
 
-Under "Smartphone integration (HTTP server) settings" on the "Additional settings" tab, you can turn the temporary storage feature on or off and set how many images to keep. The count is a choice of three: "All", "100", or "Specify a number". The default is on, keeping all, and your previous settings are carried over. If you turn it off and save, all temporary images are discarded and temporary storage stops from then on. Image files saved normally are not affected.
+Under "Smartphone integration (HTTP server) settings" on the "Additional Settings" tab, you can turn the temporary storage feature on or off and set how many images to keep. The count is a choice of three: "All", "100", or "Specify a number". The default is on, keeping all, and your previous settings are carried over. If you turn it off and save, all temporary images are discarded and temporary storage stops from then on. Image files saved normally are not affected.
 For example, if you set 100, the most recent 100 images are kept and older temporary images are deleted. A change to the limit takes effect immediately, and images that have been deleted cannot be restored.
 Temporary images are deleted on a normal exit and cannot be used after a restart. Images already saved as files can still be used.
 Temporary images are kept on disk in PNG format, so even around 300 images do not require keeping all of the uncompressed images in memory (the temporary disk space depends on the image content).
