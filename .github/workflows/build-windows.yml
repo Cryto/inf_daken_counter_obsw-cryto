@@ -33,6 +33,9 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/kaktuswald/inf-notebook.git infnotebook
           touch infnotebook/__init__.py
+          # daken runs with the infnotebook code inside its own folder, like the official release
+          sed -i "s|^resources_dirname = 'resources'|resources_dirname = 'infnotebook/resources'|" infnotebook/resources.py
+          grep -n "^resources_dirname" infnotebook/resources.py
 
       - name: Build
         run: uv run setup.py build
