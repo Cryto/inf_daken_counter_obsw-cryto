@@ -135,6 +135,11 @@ CRYTO_VIEWS = (
         "選択中のゲージ種別(PGreat)", "Selected gauge type (PGreat)",
         400, 100, cryto=True,
     ),
+    HtmlView(
+        "cryto/today_result.html", "本日のプレーログ(ランク毎回表示)", "Today's play log (ranks every play)",
+        "A/AA/AAA/MAX-/MAXを毎回表示 (Cryto Edition)", "Shows A/AA/AAA/MAX-/MAX on every play (Cryto Edition)",
+        1920, 1080, cryto=True,
+    ),
 )
 
 PLAYER_INFO_VIEW = HtmlView(

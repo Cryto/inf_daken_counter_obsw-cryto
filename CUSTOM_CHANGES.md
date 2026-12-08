@@ -38,3 +38,7 @@ To release: on GitHub go to Releases > Draft a new release, create the tag `v.<v
 
 `.github/workflows/sync-upstream.yml` runs daily (and by hand from the Actions tab). If dj-kata has a newer official release, it merges it into `live-judge`, sets the version to `<official>.1`, and dispatches the build, which publishes the Release. On a merge conflict it opens an issue and changes nothing. The build fails (and nothing is published) if live_judge, the updater repo or `template/cryto` are missing after a merge.
 Manual release: Actions > Build Windows > Run workflow on `live-judge` with `tag` = `v.<version>`.
+
+## Play log ranks on every play
+
+`template/cryto/today_result.html` is a copy of `template/v2/today_result.html` whose rank column shows A / AA / AAA / MAX- / MAX on every play, not only on a new best (MAX- = 17/18 or higher; B and below hidden). It is a separate copy so official changes to the v2 file don't conflict. It is on the "Cryto Edition" tab of the OBS Templates catalog.
