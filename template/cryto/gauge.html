@@ -1,0 +1,84 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>gauge (live from daken 3)</title>
+<!--
+  Live copy of C:\inf_daken_counter\layout\gauge.html (OBS source "PGreat"):
+  the current gauge type in big 64px text, coloured per gauge
+  (A-EASY purple, EASY green, NORMAL blue, HARD red, EX-HARD yellow).
+  The old file read ../option.xml via jQuery over the internet; this one reads
+  new daken's websocket and has no internet dependency.
+  Data: message type "option" -> data.gauge (e.g. "hard", "exh", "assist").
+  Optional URL query: ?websocket_port=8767&websocket_host=localhost
+-->
+<style>
+body {
+	background-color: rgba(0, 0, 0, 0);
+	overflow: hidden;
+	font-family: "Meiryo", sans-serif;
+	font-size: 64px;
+	text-shadow:
+		3px 3px 3px #000, -3px -3px 3px #000,
+		-3px 3px 3px #000,  3px -3px 3px #000,
+		3px 0px 3px #000, -3px -0px 3px #000,
+		0px 3px 3px #000,  0px -3px 3px #000;
+	margin: 0;
+}
+.exhard {color: #ffff00;}
+.hard   {color: #ff2222;}
+.normal {color: #22aaff;}
+.easy   {color: #00ff22;}
+.aeasy  {color: #cc00ff;}
+.other  {color: #ffffff;}
+</style>
+</head>
+<body>
+	<span id="gauge"></span><br>
+<script>
+(function () {
+	var q = new URLSearchParams(window.location.search);
+	var host = (q.get('websocket_host') || 'localhost').replace(/['"]/g, '');
+	var port = parseInt(q.get('websocket_port'), 10) || 8767;
+
+	// daken's gauge names -> [css class, label]
+	function classify(g) {
+		var k = String(g || '').toLowerCase().replace(/[\s_-]/g, '');
+		if (!k || k === '?') return null;
+		if (k.indexOf('exh') === 0 || k === 'exhard') return ['exhard', 'EX-HARD'];
+		if (k.indexOf('hard') === 0 || k === 'hc') return ['hard', 'HARD'];
+		if (k.indexOf('assist') === 0 || k === 'aeasy' || k === 'assisteasy') return ['aeasy', 'A-EASY'];
+		if (k.indexOf('easy') === 0) return ['easy', 'EASY'];
+		if (k.indexOf('normal') === 0 || k === 'groove') return ['normal', 'NORMAL'];
+		return ['other', String(g).toUpperCase()];
+	}
+
+	function show(d) {
+		var el = document.getElementById('gauge');
+		var c = classify(d && d.gauge);
+		if (!c) { el.textContent = ''; el.className = ''; return; }
+		el.className = c[0];
+		el.textContent = c[1];
+	}
+
+	function connect() {
+		var ws;
+		try { ws = new WebSocket('ws://' + host + ':' + port); }
+		catch (e) { setTimeout(connect, 3000); return; }
+		ws.onmessage = function (ev) {
+			try {
+				var msg = JSON.parse(ev.data);
+				if (msg && msg.type === 'option' && msg.data) show(msg.data);
+			} catch (e) { /* ignore other / malformed messages */ }
+		};
+		ws.onclose = function () { setTimeout(connect, 3000); };
+		ws.onerror = function () { try { ws.close(); } catch (e) {} };
+	}
+
+	window.__preview = show; // used only for rendering a preview image
+	show(null);
+	connect();
+})();
+</script>
+</body>
+</html>

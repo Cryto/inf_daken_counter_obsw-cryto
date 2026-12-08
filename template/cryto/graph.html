@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>graph (live from daken 3)</title>
+<!--
+  Live copy of C:\inf_daken_counter\layout\graph.html (old v2 look: one stacked
+  GD / GR / PG bar for today's notes with the total to the right, and a
+  "plays: N, rate: R%" line underneath). The old file used Google Charts + jQuery
+  over the internet and read ../data.xml; this one is plain HTML/CSS with no
+  internet dependency and reads new daken's websocket.
+  Data: message type "graph" -> data.today_judge {pg, gr, gd}, data.playcount,
+        data.today_score_rate.
+  Optional URL query: ?websocket_port=8767&websocket_host=localhost
+-->
+<style>
+body {
+	background-color: rgba(0, 0, 0, 0);
+	margin: 0;
+	padding: 10px;
+	line-height: 150%;
+	overflow: hidden;
+	font-family: "Meiryo", sans-serif;
+	color: #fff;
+	font-size: 32px;
+	text-shadow:
+		1px 1px 1px #000, -1px -1px 1px #000,
+		-1px 1px 1px #000, 1px -1px 1px #000;
+}
+/* geometry follows the old Google Chart: 200px tall chart, bar area 100px from each side, bar ~40% of the row */
+#chart { position: relative; height: 150px; margin: 0 100px 0 100px; }
+#bar { position: absolute; top: 45px; left: 0; height: 60px; width: 0; display: flex; }
+#bar div { height: 100%; transition: width 0.4s ease; }
+#seg-gd { background: #77FF00; }
+#seg-gr { background: #FFBB00; }
+#seg-pg { background: #00AAFF; }
+#total { position: absolute; top: 49px; left: 0; padding-left: 8px; white-space: nowrap; }
+#axis { position: absolute; top: 112px; right: -100px; width: 200px; text-align: center; font-size: 30px; }
+#axisline { position: absolute; top: 0; bottom: 30px; right: 0; border-right: 1px solid rgba(255,255,255,0.35); }
+#footer { margin-top: 40px; }
+</style>
+</head>
+<body>
+	<div id="chart">
+		<div id="axisline"></div>
+		<div id="bar"><div id="seg-gd"></div><div id="seg-gr"></div><div id="seg-pg"></div></div>
+		<div id="total">0</div>
+		<div id="axis">50,000</div>
+	</div>
+	<div id="footer">&emsp;&emsp;&nbsp;plays:<span id="playcount">0</span>,&emsp;rate:<span id="rate">0</span>%</div>
+<script>
+(function () {
+	var q = new URLSearchParams(window.location.search);
+	var host = (q.get('websocket_host') || 'localhost').replace(/['"]/g, '');
+	var port = parseInt(q.get('websocket_port'), 10) || 8767;
+	function fmt(n) { return (Number(n) || 0).toLocaleString('en-US'); }
+
+	function show(d) {
+		d = d || {};
+		var j = d.today_judge || {};
+		var pg = Number(j.pg) || 0, gr = Number(j.gr) || 0, gd = Number(j.gd) || 0;
+		var sum = pg + gr + gd;
+		var xmax = Math.max(50000, (Math.floor(sum / 25000) + 1) * 25000); // same scale rule as the old file
+		var chart = document.getElementById('chart');
+		var w = chart.clientWidth;
+		function px(v) { return (v / xmax * w) + 'px'; }
+		document.getElementById('seg-gd').style.width = px(gd);
+		document.getElementById('seg-gr').style.width = px(gr);
+		document.getElementById('seg-pg').style.width = px(pg);
+		document.getElementById('bar').style.width = px(sum);
+		var t = document.getElementById('total');
+		t.textContent = fmt(sum);
+		t.style.left = px(sum);
+		document.getElementById('axis').textContent = fmt(xmax);
+		document.getElementById('playcount').textContent = fmt(d.playcount);
+		var rate = String(d.today_score_rate == null ? '0' : d.today_score_rate).replace('%', '').trim();
+		document.getElementById('rate').textContent = rate || '0';
+	}
+
+	function connect() {
+		var ws;
+		try { ws = new WebSocket('ws://' + host + ':' + port); }
+		catch (e) { setTimeout(connect, 3000); return; }
+		ws.onmessage = function (ev) {
+			try {
+				var msg = JSON.parse(ev.data);
+				if (msg && msg.type === 'graph' && msg.data) show(msg.data);
+			} catch (e) { /* ignore other / malformed messages */ }
+		};
+		ws.onclose = function () { setTimeout(connect, 3000); };
+		ws.onerror = function () { try { ws.close(); } catch (e) {} };
+	}
+
+	window.__preview = show; // used only for rendering a preview image
+	show(null);
+	connect();
+})();
+</script>
+</body>
+</html>

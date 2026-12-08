@@ -1,0 +1,122 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>judge (live from daken 3)</title>
+<!--
+  Copy of C:\inf_daken_counter\layout\judge.html with the same look,
+  but reading totals from new daken (C:\DakenCounter) over its websocket
+  instead of the old v2 data.xml file.
+
+  Data:
+   - "graph"      -> data.today_judge {pg, gr, gd, bd, pr, cb}: today's totals (sent at song end)
+   - "live_judge" -> data {playing, pg, gr, gd, bd, pr, cb}: current song's counts during play.
+     Only sent by the Cryto fork of daken (branch live-judge). With the official daken this
+     message never arrives and the overlay behaves exactly as before (end-of-song updates).
+  Shown value = today's total (last graph) + current song's live counts.
+  If a song ends without a graph update (daken sometimes skips it), that song's last live
+  counts are carried into the base when the next song starts, and the next graph message
+  replaces the base with daken's real total.
+
+  Optional URL query: ?websocket_port=8767&websocket_host=localhost
+-->
+<style>
+body {
+	background-color: rgba(0, 0, 0, 0);
+	margin: 5px;
+	padding: 10px;
+	overflow: hidden;
+	font-family: "Mochiy Pop P One Regular";
+	font-size: 64px;
+	color: #fff;
+	text-shadow:
+		3px 3px 3px #000, -3px -3px 3px #000,
+		-3px 3px 3px #000,  3px -3px 3px #000,
+		3px 0px 3px #000, -3px -0px 3px #000,
+		0px 3px 3px #000,  0px -3px 3px #000;
+}
+.t-pg {color: #00e4ff;}
+.t-gr {color: #fffe4b;}
+.t-gd {color: #f98700;}
+.t-bd {color: #ff9b00;}
+.t-pr {color: #ec2610;}
+.t-cb {color: #ffffff;
+	text-shadow:
+		3px 3px 3px #f00, -3px -3px 3px #f00,
+		-3px 3px 3px #f00,  3px -3px 3px #f00,
+		3px 0px 3px #f00, -3px -0px 3px #f00,
+		0px 3px 3px #f00,  0px -3px 3px #f00;
+}
+td.gap { width: 100pt; }
+td.num { text-align: right; }
+</style>
+</head>
+<body>
+	<table>
+		<tr><td class="t-pg">PG</td><td class="gap"></td><td class="num" id="pg">0</td></tr>
+		<tr><td class="t-gr">GR</td><td class="gap"></td><td class="num" id="gr">0</td></tr>
+		<tr><td class="t-gd">GD</td><td class="gap"></td><td class="num" id="gd">0</td></tr>
+		<tr><td class="t-bd">BD</td><td class="gap"></td><td class="num" id="bd">0</td></tr>
+		<tr><td class="t-pr">PR</td><td class="gap"></td><td class="num" id="pr">0</td></tr>
+		<tr><td class="t-cb">CB</td><td class="gap"></td><td class="num" id="cb">0</td></tr>
+		<tr><td class="t-cb">--</td><td class="gap"></td><td class="num">000000</td></tr>
+	</table>
+<script>
+(function () {
+	var KEYS = ['pg', 'gr', 'gd', 'bd', 'pr', 'cb'];
+	var q = new URLSearchParams(window.location.search);
+	var host = (q.get('websocket_host') || 'localhost').replace(/['"]/g, '');
+	var port = parseInt(q.get('websocket_port'), 10) || 8767;
+
+	function zero() { return { pg: 0, gr: 0, gd: 0, bd: 0, pr: 0, cb: 0 }; }
+	function pick(j) { var o = zero(); KEYS.forEach(function (k) { o[k] = Number(j && j[k]) || 0; }); return o; }
+	function sum(j) { return j.pg + j.gr + j.gd + j.bd + j.pr; }
+	function add(a, b) { var o = zero(); KEYS.forEach(function (k) { o[k] = a[k] + b[k]; }); return o; }
+
+	var base = zero();   // today's total from daken's last "graph" message (+ carried songs)
+	var live = zero();   // current (or last) song's counts from "live_judge"
+
+	function render() {
+		var t = add(base, live);
+		KEYS.forEach(function (k) {
+			document.getElementById(k).textContent = t[k].toLocaleString('en-US');
+		});
+	}
+
+	function handle(msg) {
+		if (!msg || !msg.data) return;
+		if (msg.type === 'graph' && msg.data.today_judge) {
+			// daken's real total, already including any finished song: replaces everything
+			base = pick(msg.data.today_judge);
+			live = zero();
+			render();
+		} else if (msg.type === 'live_judge') {
+			if (msg.data.playing === false) return; // song over: keep showing it until the graph total arrives
+			var next = pick(msg.data);
+			// counts went down -> a new song started; the previous song never got a graph update,
+			// so carry its last counts into the base
+			// (only on a big drop, so a single misread digit mid-song can't trigger it)
+			if (sum(next) < sum(live) && (sum(next) <= 20 || sum(next) * 2 < sum(live))) base = add(base, live);
+			live = next;
+			render();
+		}
+	}
+
+	function connect() {
+		var ws;
+		try { ws = new WebSocket('ws://' + host + ':' + port); }
+		catch (e) { setTimeout(connect, 3000); return; }
+		ws.onmessage = function (ev) {
+			try { handle(JSON.parse(ev.data)); } catch (e) { /* ignore other / malformed messages */ }
+		};
+		ws.onclose = function () { setTimeout(connect, 3000); };
+		ws.onerror = function () { try { ws.close(); } catch (e) {} };
+	}
+
+	window.__test = handle; // used only for offline testing
+	render();
+	connect();
+})();
+</script>
+</body>
+</html>
