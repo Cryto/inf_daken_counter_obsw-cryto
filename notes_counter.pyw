@@ -1229,6 +1229,10 @@ class MainWindow(MainWindowUI):
                 self.today_judge += self.current_judge
                 self.current_judge.reset()
 
+            # プレー終了: リアルタイム判定の配信を終了（今日の合計はgraphで届く）
+            self._last_live_judge = None
+            self.result_database.broadcast_live_judge_data(Judge(), playing=False)
+
         if trigger == 'result_start': # リザルト画面の先頭で実行
             self.result_pre = None # 1つ前の認識結果
             self.result_timestamp = int(datetime.datetime.now().timestamp())
@@ -1662,8 +1666,11 @@ class MainWindow(MainWindowUI):
         # logger.debug(f"mode:{self.last_play_mode}, self.current_judge = {self.current_judge}")
         if tmp:
             self.current_judge = tmp
-        # TODO 多分websocketなのでプレイ中に都度送信しても負荷が低い
-        # self.result_database.broadcast_graph_data(self.start_time_with_offset)
+            # プレー中の判定内訳をリアルタイム配信（値が変わった時だけ送る）
+            live = (tmp.pg, tmp.gr, tmp.gd, tmp.bd, tmp.pr, tmp.cb)
+            if live != getattr(self, '_last_live_judge', None):
+                self._last_live_judge = live
+                self.result_database.broadcast_live_judge_data(tmp, playing=True)
     
     def process_result_mode(self):
         """リザルト画面での処理"""

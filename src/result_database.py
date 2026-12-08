@@ -296,6 +296,19 @@ class ResultDatabase:
         """グラフデータをWebSocketで配信"""
         return self.get_graph_data(start_time)
 
+    @_ws_broadcast("update_live_judge_data")
+    def broadcast_live_judge_data(self, judge, playing: bool = True):
+        """プレー中の判定内訳（このプレー分）をWebSocketで配信"""
+        return {
+            "playing": playing,
+            "pg": judge.pg,
+            "gr": judge.gr,
+            "gd": judge.gd,
+            "bd": judge.bd,
+            "pr": judge.pr,
+            "cb": judge.cb,
+        }
+
     @_ws_broadcast("update_random_lane_data")
     def broadcast_random_lane_data(self, data: dict):
         """RANDOM配置の状態を既存のWebSocketサーバーへ渡す。"""

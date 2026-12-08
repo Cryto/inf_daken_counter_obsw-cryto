@@ -124,6 +124,18 @@ class DataWebSocketServer:
                 return_exceptions=True
             )
     
+    async def broadcast_live_judge_data(self, data: dict):
+        """プレー中のリアルタイム判定内訳をブロードキャスト（スナップショットは保持しない）"""
+        if self.clients:
+            message = json.dumps({
+                'type': 'live_judge',
+                'data': data
+            })
+            await asyncio.gather(
+                *[client.send(message) for client in self.clients],
+                return_exceptions=True
+            )
+
     async def broadcast_option_data(self, data: dict):
         """オプションデータをブロードキャスト"""
         self.option_data = data
@@ -239,6 +251,14 @@ class DataWebSocketServer:
                 self.broadcast_random_lane_data(data), self.loop
             )
     
+    def update_live_judge_data(self, data: dict):
+        """プレー中の判定内訳を配信（同期メソッド）"""
+        if self.loop:
+            asyncio.run_coroutine_threadsafe(
+                self.broadcast_live_judge_data(data),
+                self.loop
+            )
+
     def update_option_data(self, data: dict):
         """グラフデータを更新（同期メソッド）"""
         if self.loop:
