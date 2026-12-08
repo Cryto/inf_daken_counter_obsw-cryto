@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>graph (live from daken 3)</title>
+<link rel="stylesheet" href="../../out/websocket.css">
 <!--
   Live copy of C:\inf_daken_counter\layout\graph.html (old v2 look: one stacked
   GD / GR / PG bar for today's notes with the total to the right, and a
@@ -51,8 +52,9 @@ body {
 <script>
 (function () {
 	var q = new URLSearchParams(window.location.search);
-	var host = (q.get('websocket_host') || 'localhost').replace(/['"]/g, '');
-	var port = parseInt(q.get('websocket_port'), 10) || 8767;
+	var css = getComputedStyle(document.documentElement);
+	var host = (q.get('websocket_host') || css.getPropertyValue('--websocket-host') || 'localhost').trim().replace(/['"]/g, '');
+	var port = parseInt(q.get('websocket_port'), 10) || parseInt(css.getPropertyValue('--websocket-port'), 10) || 8767;
 	function fmt(n) { return (Number(n) || 0).toLocaleString('en-US'); }
 
 	function show(d) {
@@ -91,7 +93,6 @@ body {
 		ws.onerror = function () { try { ws.close(); } catch (e) {} };
 	}
 
-	window.__preview = show; // used only for rendering a preview image
 	show(null);
 	connect();
 })();

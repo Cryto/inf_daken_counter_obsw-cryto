@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>judge (live from daken 3)</title>
+<link rel="stylesheet" href="../../out/websocket.css">
 <!--
   Copy of C:\inf_daken_counter\layout\judge.html with the same look,
   but reading totals from new daken (C:\DakenCounter) over its websocket
@@ -65,8 +66,9 @@ td.num { text-align: right; }
 (function () {
 	var KEYS = ['pg', 'gr', 'gd', 'bd', 'pr', 'cb'];
 	var q = new URLSearchParams(window.location.search);
-	var host = (q.get('websocket_host') || 'localhost').replace(/['"]/g, '');
-	var port = parseInt(q.get('websocket_port'), 10) || 8767;
+	var css = getComputedStyle(document.documentElement);
+	var host = (q.get('websocket_host') || css.getPropertyValue('--websocket-host') || 'localhost').trim().replace(/['"]/g, '');
+	var port = parseInt(q.get('websocket_port'), 10) || parseInt(css.getPropertyValue('--websocket-port'), 10) || 8767;
 
 	function zero() { return { pg: 0, gr: 0, gd: 0, bd: 0, pr: 0, cb: 0 }; }
 	function pick(j) { var o = zero(); KEYS.forEach(function (k) { o[k] = Number(j && j[k]) || 0; }); return o; }
@@ -113,7 +115,6 @@ td.num { text-align: right; }
 		ws.onerror = function () { try { ws.close(); } catch (e) {} };
 	}
 
-	window.__test = handle; // used only for offline testing
 	render();
 	connect();
 })();

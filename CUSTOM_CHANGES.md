@@ -16,7 +16,7 @@ Files: `notes_counter.pyw` (`process_play_mode`, play_end trigger), `src/result_
 
 ## template/cryto/
 
-Overlays matching the old v2 layout, for OBS browser sources. They read daken's WebSocket (default port 8767, override with `?websocket_port=` / `?websocket_host=`), need no internet, and have transparent backgrounds.
+Overlays matching the old v2 layout, for OBS browser sources. They read daken's WebSocket (host and port come from daken's settings through `out/websocket.css`, like the other templates; `?websocket_port=` / `?websocket_host=` in the URL override them), need no internet, and have transparent backgrounds.
 
 - `judge.html`: the old judge counter (PG/GR/GD/BD/PR/CB, 64px). Uses `live_judge` for per-note updates during play; on the official daken it only updates at song end.
 - `graph.html`: the old graph (one GD/GR/PG bar, total, "plays:N, rate:R%").
