@@ -93,8 +93,8 @@ except Exception:
 
 def create_updater(include_prerelease_updates=False):
     return GitHubUpdater(
-        github_author='dj-kata',
-        github_repo='inf_daken_counter_obsw',
+        github_author='Cryto',
+        github_repo='inf_daken_counter_obsw-cryto',
         zipfile_basename='inf_daken_counter',
         current_version=SWVER,
         main_exe_name="notes_counter.exe",
