@@ -69,7 +69,7 @@ class UIText:
     
     class window:
         """Window titles"""
-        main_title = 'INFINITAS daken counter'
+        main_title = 'INFINITAS daken counter - Cryto Edition'
         settings_title = 'Settings'
         obs_title = 'OBS Control Settings'
         about_title = 'About'

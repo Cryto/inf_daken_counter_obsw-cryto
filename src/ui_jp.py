@@ -69,7 +69,7 @@ class UIText:
     
     class window:
         """ウィンドウタイトル"""
-        main_title = 'INFINITAS打鍵カウンタ'
+        main_title = 'INFINITAS daken counter - Cryto Edition'
         settings_title = '基本設定'
         obs_title = 'OBS制御設定'
         about_title = 'バージョン情報'

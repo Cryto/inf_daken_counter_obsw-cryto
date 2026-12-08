@@ -862,7 +862,7 @@ class MainWindow(MainWindowUI):
         """バージョン情報表示"""
         from PySide6.QtWidgets import QMessageBox
         QMessageBox.about(self, self.ui.window.about_title, 
-                         f"INFINITAS daken counter {SWVER}\n\n"
+                         f"INFINITAS daken counter - Cryto Edition {SWVER}\n\n"
                          "author: dj-kata")
 
     def manual_update(self):

@@ -1,3 +1,5 @@
+[日本語](README.md) | [English](README.en.md)
+
 # INFINITAS打鍵カウンタ(OBS websocket版)
 beatmania IIDX INFINITAS専用の打鍵カウンタです。
 
