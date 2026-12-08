@@ -1193,6 +1193,7 @@ class MainWindow(MainWindowUI):
 
         if new_mode == detect_mode.play and old_mode != detect_mode.play: # プレー画面の先頭で実行
             self._pending_average_release = None
+            self._last_live_judge = None  # 新しいプレーではリアルタイム判定の差分判定をリセット
             self.otoge_input_viewer_client.start_play()
             self.last_play_mode = self.screen_reader.detect_playside()
             song = self.song_database.search(
@@ -1212,6 +1213,9 @@ class MainWindow(MainWindowUI):
 
         if old_mode == detect_mode.play and new_mode != detect_mode.play:
             self._pending_average_release = self.otoge_input_viewer_client.finish_play()
+            # プレー画面を離れたらリアルタイム判定の配信を終了（play_endが呼ばれない遷移でも送る）
+            self._last_live_judge = None
+            self.result_database.broadcast_live_judge_data(Judge(), playing=False)
             self.random_lane_analysis.end_play()
 
         if trigger == 'play_end': # プレー画面の終わりに実行
