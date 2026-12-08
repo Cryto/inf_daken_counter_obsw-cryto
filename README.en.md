@@ -190,4 +190,5 @@ Some features of the following open source projects are used.
 - https://github.com/yuki-RAI01/RandomLaneAnalysis_OCR (lane layout information acquisition)
 
 # Contact
-Twitter: @cold_planet_
+Original Author Twitter: @cold_planet_  
+Cryto Edition Twitter: @jeremyjtsui
