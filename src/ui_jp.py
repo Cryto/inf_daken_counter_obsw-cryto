@@ -129,10 +129,13 @@ class UIText:
         items = '表示する項目'
         random_lane = 'ランダム配置（プレー画面）'
         song_history = '単曲ログ（リザルト画面）'
+        rival_images = 'ライバル画像（リザルト画面・「画像保存」で登録）'
         today_results = '本日のプレーログ（選曲画面）'
         missing_chart = '正規譜面未登録の警告（選曲画面）'
         chart_difficulty = '公式以外の難易度表示'
+        chart_play_stats = 'プレー回数・最終プレー日時（選曲画面）'
         daily_stats = '本日の曲数・ノーツ数・スコアレート'
+        daily_stats_clock = '時計を表示する（集計枠内）'
         daily_stats_position = '本日の集計の表示位置:'
         daily_stats_period = '本日の集計の表示期間:'
         period_always = '常時'
@@ -229,11 +232,35 @@ class UIText:
         other_group = 'その他'
         write_statistics = '統計情報を書き込む'
 
+    class rival_images:
+        title = 'リザルトのライバル画像'
+        register = '自分・ライバルの画像を登録…（設定済み {count} 人）'
+        save = '保存画像に重ねる（ライバル欄をカットする場合は対象外）'
+        broadcast = 'OBS用に画像をWebSocketで配信する'
+        hint = ('自分を含む名前を取り込み、各行に画像を設定してください。SP・DPの画像を追加できます。'
+                '同じ名前はまとめます。「現在のリザルトから追加」なら保存設定がモザイク・カットでも取り込めます。'
+                'ファイルにはモザイク・カットのない1920×1080のリザルトを使ってください。')
+        from_files = 'リザルト画像から追加（複数可）'
+        from_screen = '現在のリザルトから追加'
+        name = '名前'
+        image = '画像'
+        choose = '画像を選択…'
+        remove = '登録を削除'
+        unassigned = '未設定'
+        file_filter = '画像 (*.png *.jpg *.jpeg *.bmp *.webp)'
+        imported = '{count} 人を追加しました。読み取れなかった画像は {skipped} 枚です。'
+        no_panel = 'ライバル欄を読み取れません。ゲーム画面の取得とリザルトのRIVAL表示を確認してください。'
+        invalid_image = '画像を読み込めませんでした。別の画像を選択してください。'
+
     class difficulty_table:
         """難易度表タブ"""
         katate_group = '片手難易度表'
         enable_katate_difficulty_display = '片手難易度を表示する'
         enable_katate_tweet_grouping = 'ツイートのレベル別集計を片手難易度ごとに分ける'
+        sp11_group = 'SP☆11 ノマゲ・ハード難易度表'
+        enable_sp11_difficulty_display = 'SP☆11のノマゲ・ハード難易度を表示する'
+        sp_level_group = 'SP☆9・☆10 ノマゲ以下クリア難易度表'
+        enable_sp_level_difficulty_display = 'SP☆9・☆10のノマゲ以下クリア難易度を表示する'
     
     class data_import:
         """データ登録タブ"""

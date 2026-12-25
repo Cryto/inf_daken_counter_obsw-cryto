@@ -47,10 +47,13 @@ class Config:
         self.enable_game_overlay = False
         self.overlay_random_lane = True
         self.overlay_song_history = True
+        self.overlay_rival_images = True
         self.overlay_today_results = True
         self.overlay_missing_chart = True
         self.overlay_chart_difficulty = True
+        self.overlay_chart_play_stats = True
         self.overlay_daily_stats = True
+        self.overlay_daily_stats_clock = False
         self.overlay_daily_stats_position = "top_left"
         self.overlay_daily_stats_period = "always"
         self.overlay_show_lane_numbers = False
@@ -107,11 +110,15 @@ class Config:
         self.result_image_cache_limit = 0  # 0: 起動中の全画像を保持
         self.autosave_image_mode = config_autosave_image.only_updates  # 画像保存条件
         self.modify_rivalarea_mode = config_modify_rivalarea.invalid  # ライバル欄編集方法
+        self.save_rival_images = True
+        self.broadcast_rival_images = False
         self.write_statistics = False  # 統計情報を書き込むか
         self.include_legacy_v2_logs = False  # v2以前のログを集計対象にするか
         self.v2_config_imported = False
         self.enable_katate_difficulty_display = False  # 片手難易度をレベル表示に含めるか
         self.enable_katate_tweet_grouping = False  # ツイート集計を片手難易度ごとに分けるか
+        self.enable_sp11_difficulty_display = False  # SP☆11ノマゲ/ハード難易度を表示するか
+        self.enable_sp_level_difficulty_display = False  # SP☆9/10ノマゲ以下難易度を表示するか
 
         # ライバルスコア設定
         self.rivals = []  # [{"name": "...", "url": "..."}]
@@ -155,10 +162,13 @@ class Config:
                     self.enable_game_overlay = config_data.get("enable_game_overlay", False)
                     self.overlay_random_lane = config_data.get("overlay_random_lane", True)
                     self.overlay_song_history = config_data.get("overlay_song_history", True)
+                    self.overlay_rival_images = config_data.get("overlay_rival_images", True)
                     self.overlay_today_results = config_data.get("overlay_today_results", True)
                     self.overlay_missing_chart = config_data.get("overlay_missing_chart", True)
                     self.overlay_chart_difficulty = config_data.get("overlay_chart_difficulty", True)
+                    self.overlay_chart_play_stats = config_data.get("overlay_chart_play_stats", True)
                     self.overlay_daily_stats = config_data.get("overlay_daily_stats", True)
+                    self.overlay_daily_stats_clock = config_data.get("overlay_daily_stats_clock", False)
                     position = config_data.get("overlay_daily_stats_position", "top_left")
                     self.overlay_daily_stats_position = (
                         position if position in ("top_left", "top_right", "bottom_left", "bottom_right")
@@ -254,6 +264,8 @@ class Config:
                     # 画像保存設定
                     self.autosave_image_mode = config_autosave_image(config_data.get('autosave_image_mode', config_autosave_image.invalid.value))
                     self.modify_rivalarea_mode = config_modify_rivalarea(config_data.get('modify_rivalarea_mode', config_modify_rivalarea.invalid.value))
+                    self.save_rival_images = config_data.get('save_rival_images', True)
+                    self.broadcast_rival_images = config_data.get('broadcast_rival_images', False)
                     self.result_image_cache_enabled = config_data.get('result_image_cache_enabled', True)
                     self.result_image_cache_limit = max(0, int(config_data.get('result_image_cache_limit', 0)))
                     self.write_statistics = config_data.get('write_statistics', False)
@@ -261,6 +273,8 @@ class Config:
                     self.v2_config_imported = config_data.get('v2_config_imported', False)
                     self.enable_katate_difficulty_display = config_data.get('enable_katate_difficulty_display', False)
                     self.enable_katate_tweet_grouping = config_data.get('enable_katate_tweet_grouping', False)
+                    self.enable_sp11_difficulty_display = config_data.get('enable_sp11_difficulty_display', False)
+                    self.enable_sp_level_difficulty_display = config_data.get('enable_sp_level_difficulty_display', False)
 
                     # アカウント設定。旧設定のライバルはデフォルトアカウントへ移行する。
                     legacy_rivals = config_data.get('rivals', [])
@@ -303,10 +317,13 @@ class Config:
             "enable_game_overlay": self.enable_game_overlay,
             "overlay_random_lane": self.overlay_random_lane,
             "overlay_song_history": self.overlay_song_history,
+            "overlay_rival_images": self.overlay_rival_images,
             "overlay_today_results": self.overlay_today_results,
             "overlay_missing_chart": self.overlay_missing_chart,
             "overlay_chart_difficulty": self.overlay_chart_difficulty,
+            "overlay_chart_play_stats": self.overlay_chart_play_stats,
             "overlay_daily_stats": self.overlay_daily_stats,
+            "overlay_daily_stats_clock": self.overlay_daily_stats_clock,
             "overlay_daily_stats_position": self.overlay_daily_stats_position,
             "overlay_daily_stats_period": self.overlay_daily_stats_period,
             "overlay_show_lane_numbers": self.overlay_show_lane_numbers,
@@ -333,6 +350,8 @@ class Config:
             "target_music_packs": self.target_music_packs,
             "autosave_image_mode": self.autosave_image_mode.value,
             "modify_rivalarea_mode": self.modify_rivalarea_mode.value,
+            "save_rival_images": self.save_rival_images,
+            "broadcast_rival_images": self.broadcast_rival_images,
             "result_image_cache_enabled": self.result_image_cache_enabled,
             "result_image_cache_limit": self.result_image_cache_limit,
             "write_statistics": self.write_statistics,
@@ -340,6 +359,8 @@ class Config:
             "v2_config_imported": self.v2_config_imported,
             "enable_katate_difficulty_display": self.enable_katate_difficulty_display,
             "enable_katate_tweet_grouping": self.enable_katate_tweet_grouping,
+            "enable_sp11_difficulty_display": self.enable_sp11_difficulty_display,
+            "enable_sp_level_difficulty_display": self.enable_sp_level_difficulty_display,
             "language": self.language,
             "theme": self.theme,
             "score_viewer_style": self.score_viewer_style,
@@ -373,6 +394,7 @@ class Config:
             "image_save_path": "",
             "color": "#ffffff",
             "rivals": deepcopy(rivals or []),
+            "result_rival_images": [],
         }
 
     @classmethod
@@ -396,12 +418,14 @@ class Config:
                 except ValueError:
                     color = "#ffffff"
                 rivals = raw.get("rivals", [])
+                images = raw.get("result_rival_images", [])
                 accounts.append({
                     "id": account_id,
                     "name": name,
                     "image_save_path": str(raw.get("image_save_path", "")).strip(),
                     "color": color.lower(),
                     "rivals": deepcopy(rivals if isinstance(rivals, list) else []),
+                    "result_rival_images": images if isinstance(images, list) else [],
                 })
                 seen_ids.add(account_id)
 

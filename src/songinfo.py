@@ -4,7 +4,11 @@ from .logger import get_logger
 logger = get_logger(__name__)
 import bz2, pickle
 import os
+import ssl
+import tempfile
+import urllib.error
 import urllib.request
+import certifi
 from typing import List, Dict
 import traceback
 from pathlib import Path
@@ -43,6 +47,8 @@ class OneSongInfo:
                     cpi_fc:float=None,
                     katate_12:int=None,
                     katate_11:int=None,
+                    sp10_clear:str=None,
+                    sp9_clear:str=None,
                     bpi_ave:int=None,
                     bpi_top:int=None,
                     bpi_coef:float=None,
@@ -90,6 +96,8 @@ class OneSongInfo:
         self.cpi_fc         = cpi_fc
         self.katate_12      = katate_12
         self.katate_11      = katate_11
+        self.sp10_clear     = sp10_clear
+        self.sp9_clear      = sp9_clear
         self.bpi_ave        = bpi_ave
         """BPI計算用 皆伝平均"""
         self.bpi_top        = bpi_top
@@ -128,8 +136,11 @@ class SongDatabase:
         """曲情報(OneSongInfo)を格納するリスト.keyはchart_idとする。"""
         self.lookup_keys:Dict[tuple, str] = {}
         """軽微な表記差を吸収する検索用キーからchart_idへの索引。"""
-        self.load()
-        self.save()
+        self.revision = 0
+        if dbfile.exists():
+            self.load()
+        else:
+            self.save()
 
     def _rebuild_lookup_keys(self):
         """songinfo更新前のログ表記でも現在のsonginfoを引けるように索引を作る。"""
@@ -176,23 +187,34 @@ class SongDatabase:
     def add(self, songinfo:OneSongInfo):
         '''曲情報を追加'''
         self.songs[songinfo.chart_id] = songinfo
+        self.revision += 1
         lookup_key = calc_chart_lookup_key(songinfo.title, songinfo.play_style, songinfo.difficulty)
         if lookup_key:
             self.lookup_keys[lookup_key] = songinfo.chart_id
 
     def load(self):
         """pklファイルから曲情報を読み出す"""
+        previous = self.songs, self.lookup_keys
         try:
-            with bz2.BZ2File(dbfile, 'rb', compresslevel=9) as f:
+            with bz2.BZ2File(dbfile, 'rb') as f:
                 self.songs = pickle.load(f)
             self._rebuild_lookup_keys()
+            self.revision += 1
         except Exception:
-            logger.error(traceback.format_exc())
+            self.songs, self.lookup_keys = previous
+            logger.exception("曲情報の読込に失敗しました")
 
     def save(self):
-        """曲情報をpklへ書き出す"""
-        with bz2.BZ2File(dbfile, 'wb', compresslevel=9) as f:
-            pickle.dump(self.songs, f)
+        """Replace the file only after compression and close both succeed."""
+        with tempfile.NamedTemporaryFile(dir=dbfile.parent, delete=False) as stream:
+            tmp = Path(stream.name)
+        try:
+            with bz2.BZ2File(tmp, 'wb', compresslevel=9) as f:
+                pickle.dump(self.songs, f)
+            os.replace(tmp, dbfile)
+            self.revision += 1
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def __str__(self):
         '''全データを表示'''
@@ -202,13 +224,25 @@ class SongDatabase:
         return ret
 
 
+def _open_songinfo(url: str):
+    """既定の証明書で検証できない場合だけ、同梱のCA証明書で再試行する。"""
+    try:
+        return urllib.request.urlopen(url, timeout=20)
+    except urllib.error.URLError as exc:
+        if not isinstance(exc.reason, ssl.SSLCertVerificationError):
+            raise
+        logger.warning("曲情報DBの証明書検証に失敗。certifiで再試行します: %s", exc.reason)
+        context = ssl.create_default_context(cafile=certifi.where())
+        return urllib.request.urlopen(url, timeout=20, context=context)
+
+
 def download_latest_songinfo(url: str = songinfo_download_url, dst: Path = dbfile) -> int:
     """最新のsonginfo.infdcをダウンロードし、検証できた場合だけ差し替える"""
     dst = Path(dst)
     tmp = dst.with_name(f"{dst.name}.download")
 
     try:
-        with urllib.request.urlopen(url, timeout=20) as response:
+        with _open_songinfo(url) as response:
             with open(tmp, "wb") as f:
                 while True:
                     chunk = response.read(1024 * 1024)

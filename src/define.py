@@ -2,7 +2,19 @@
 """
 from src.classes import *
 
-judge_digits = [20910,8415,19635,18615,17085,20655,23205,13515,24225,23205]
+# プレー中の数字の左上・右上・中央・左下・右下の明暗 → (数字, 白画素数)
+judge_digits = {
+    (1, 1, 0, 1, 1): ('0', 82),
+    (0, 0, 1, 0, 0): ('1', 33),
+    (0, 1, 1, 1, 0): ('2', 77),
+    (0, 1, 1, 0, 1): ('3', 73),
+    (0, 1, 0, 0, 1): ('4', 67),
+    (1, 0, 1, 0, 1): ('5', 81),
+    (1, 0, 1, 1, 1): ('6', 91),
+    (0, 1, 1, 0, 0): ('7', 53),
+    (1, 1, 1, 1, 1): ('8', 95),
+    (1, 1, 1, 0, 1): ('9', 91),
+}
 hash_digits = [
     'a800800080002000', # 0
     '9966666666666666', # 1
@@ -26,6 +38,14 @@ class PosIsPlay:
         play_mode.sp_2p_nograph: (1206, 943),
         play_mode.dp_l:          (244,  872),
         play_mode.dp_r:          (1607, 872),
+        play_mode.sp_1p_l_new:       (605,  932),
+        play_mode.sp_1p_r_new:       (1022, 932),
+        play_mode.sp_1p_nograph_new: (573,  935),
+        play_mode.sp_2p_l_new:       (826,  932),
+        play_mode.sp_2p_r_new:       (1243, 932),
+        play_mode.sp_2p_nograph_new: (1275, 935),
+        play_mode.dp_l_new:          (249,  826),
+        play_mode.dp_r_new:          (1597, 827),
     }
 
     @classmethod
@@ -45,6 +65,14 @@ class PosPlayJudge:
         play_mode.sp_2p_nograph: (1223, 969),
         play_mode.dp_l:          (262,  898),
         play_mode.dp_r:          (1643, 898),
+        play_mode.sp_1p_l_new:       (640,  958),
+        play_mode.sp_1p_r_new:       (1057, 958),
+        play_mode.sp_1p_nograph_new: (608,  961),
+        play_mode.sp_2p_l_new:       (844,  958),
+        play_mode.sp_2p_r_new:       (1261, 958),
+        play_mode.sp_2p_nograph_new: (1293, 961),
+        play_mode.dp_l_new:          (267,  852),
+        play_mode.dp_r_new:          (1632, 853),
     }
 
     @classmethod
@@ -147,13 +175,23 @@ class PosOptionScreen:
 
 class PosMusicSelectScreen:
     '''選曲画面に関する座標とハッシュ'''
-    IS_SELECT_1P = (466, 1000, 466 + 27, 1000 + 27)
-    IS_SELECT_2P = (1422, 1000, 1422 + 27, 1000 + 27)
-    HASH_SELECT  = '007e7e5e5a7e7c00'
+    # 下部の操作案内のアイコンで判定する。案内はコントローラー用とキーボード用の2種類がある
+    _SELECT_GUIDE_HASHES = {
+        'controller': '007e7e5e5a7e7c00',
+        'keyboard':   '003c3c3c3c3c3c00',
+    }
+    _SELECT_GUIDE_COORDS = {
+        ('controller', result_side._1p): (466,  1000, 27, 27),
+        ('controller', result_side._2p): (1422, 1000, 27, 27),
+        ('keyboard',   result_side._1p): (28,   978,  34, 47),
+        ('keyboard',   result_side._2p): (1860, 980,  34, 47),
+    }
 
-    IS_SELECT_KB_1P = (60, 980, 60 + 34, 980 + 47)
-    IS_SELECT_KB_2P = (1860, 980, 1860 + 34, 980 + 47)
-    HASH_SELECT_KB  = '003c3c3c3c3c3c00'
+    @classmethod
+    def select_guides(cls):
+        '''選曲画面の判定に使う(ハッシュ, img.crop()用の範囲)を全パターン分返す。'''
+        for (guide, _side), (x, y, w, h) in cls._SELECT_GUIDE_COORDS.items():
+            yield cls._SELECT_GUIDE_HASHES[guide], (x, y, x + w, y + h)
 
     END_SELECT_AREA = (0, 0, 1920, 380)
     END_SELECT_HASH = '000018082c3fbffe'

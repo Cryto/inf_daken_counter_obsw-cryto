@@ -154,6 +154,16 @@
                 font-size: 19px;
             }
 
+            .sp11-clear {
+                color: #b6ff70;
+                font-size: 19px;
+            }
+
+            .sp11-hard {
+                color: #ffb060;
+                font-size: 19px;
+            }
+
             .col-score,
             .col-rate,
             .col-rank,
@@ -320,11 +330,10 @@
         }
 
         function getWebSocketUrl() {
-            return 'ws://' + getWebSocketHost() + ':' + getWebSocketPort();
+            return 'ws://' + getWebSocketHost() + ':' + getWebSocketPort() + '/?topics=today_updates';
         }
 
         var ws = null;
-        var reconnectInterval = null;
         var activeWebSocketUrl = '';
 
         function escapeHtml(value) {
@@ -418,6 +427,9 @@
             if (item.enable_katate_difficulty_display && item.katate_band) {
                 html += '-' + getKatateBandHtml(item.katate_band);
             }
+            if (item.enable_sp_level_difficulty_display && item.sp_level_clear) {
+                html += '-<span class="sp12-clear">' + escapeHtml(item.sp_level_clear) + '</span>';
+            }
             return html;
         }
 
@@ -428,6 +440,14 @@
                 return '<span class="sp12-clear">' + escapeHtml(sp12Clear || '?') + '</span>' +
                     '<span class="sp12-slash">/</span>' +
                     '<span class="sp12-hard">' + escapeHtml(sp12Hard || '?') + '</span>';
+            }
+            var sp11Clear = item.sp_11clear || '';
+            var sp11Hard = item.sp_11hard || '';
+            if (!(item.enable_katate_difficulty_display && item.katate_band) &&
+                    item.enable_sp11_difficulty_display && (sp11Clear || sp11Hard)) {
+                return '<span class="sp11-clear">' + escapeHtml(sp11Clear || '?') + '</span>' +
+                    '<span class="sp12-slash">/</span>' +
+                    '<span class="sp11-hard">' + escapeHtml(sp11Hard || '?') + '</span>';
             }
             return formatLevel(item);
         }
@@ -825,13 +845,6 @@
             activeWebSocketUrl = getWebSocketUrl();
             ws = new WebSocket(activeWebSocketUrl);
 
-            ws.onopen = function() {
-                if (reconnectInterval) {
-                    clearInterval(reconnectInterval);
-                    reconnectInterval = null;
-                }
-            };
-
             ws.onmessage = function(event) {
                 try {
                     var message = JSON.parse(event.data);
@@ -844,9 +857,7 @@
             };
 
             ws.onclose = function() {
-                if (!reconnectInterval) {
-                    reconnectInterval = setInterval(connectWebSocket, 3000);
-                }
+                setTimeout(connectWebSocket, 3000);
             };
 
             ws.onerror = function(error) {

@@ -225,10 +225,13 @@ class ScreenReader:
             ret = DetailedResult(songinfo=songinfo, result=result)
             ret.music_select_difficulty_confirmed = is_difficulty_confirmed
 
-            # 最後に認識したものを記憶
-            self.last_select_title = title
-            self.last_select_difficulty = diff
-            self.last_select_style = style
+            # Never associate the preceding chart with a new, unconfirmed selection.
+            if is_difficulty_confirmed and diff is not None and style is not None:
+                self.last_select_title = title
+                self.last_select_difficulty = diff
+                self.last_select_style = style
+            elif (title, style, diff) != (self.last_select_title, self.last_select_style, self.last_select_difficulty):
+                self.last_select_title = self.last_select_difficulty = self.last_select_style = None
         return ret
     
     def read_play_screen(self, judge:Judge) -> OneResult:
@@ -352,7 +355,7 @@ class ScreenReader:
         # 判定内訳部分のみを切り取る
         sc = img.crop(PosPlayJudge.get(playside))
         d = []
-        for j in range(6): # pg～prの5つ
+        for j in range(6): # PG～CB
             tmp_sec = []
             for i in range(4): # 4文字
                 W = 11
@@ -368,39 +371,33 @@ class ScreenReader:
             d.append(tmp_sec)
         return np.array(sc), d
 
+    @staticmethod
+    def _read_judge_digit(digit):
+        pixels = digit[:, :, 2] > 100
+        count = np.count_nonzero(pixels)
+        if count == 0:
+            return ''
+
+        # JPEG圧縮で輪郭が崩れると0と5などの白画素数が重なるため、まず字形で区別する。
+        # 1画素の乱れで6・8・9を取り違えないよう、各点の周囲3×3で多数決を取る。
+        shape = tuple(
+            np.count_nonzero(pixels[y - 1:y + 2, x - 1:x + 2]) >= 5
+            for y, x in ((2, 1), (2, 9), (5, 5), (8, 1), (8, 9))
+        )
+        match = judge_digits.get(shape)
+        if match is None:
+            return '?'
+        value, expected = match
+        return value if abs(count - expected) <= 4 else '?'
+
     def detect_judge(self, playside):
         '''プレー画面から判定内訳を取得'''
-        sc,digits = self.get_judge_img(playside)
-        ret = []
-        for jj in digits: # 各判定、ピカグレー>POORの順
-            line = ''
-            for d in jj:
-                dd = d[:,:,2]
-                dd = (dd>100)*255
-                val = dd.sum()
-                tmp = '?'
-                if val == 0:
-                    tmp  = '' # 従来スペースを入れていたが、消しても動く?
-                elif val in judge_digits:
-                    if val == judge_digits[6]: # 6,9がひっくり返しただけで合計値が同じなのでケア
-                        if dd[8,0] == 0:
-                            tmp = '9'
-                        else:
-                            tmp = '6'
-                    else:
-                        tmp = str(judge_digits.index(val))
-                line += tmp 
-            ret.append(line)
-        return ret
+        _, digits = self.get_judge_img(playside)
+        return [''.join(self._read_judge_digit(d) for d in row) for row in digits]
 
-    def detect_playside(self) -> play_mode:
-        '''プレイサイド検出を行う'''
-        ret = None
-        for mode in play_mode:
-            det = self.detect_judge(mode)
-            if det[0] == '0':
-                ret = mode
-        return ret
+    def detect_playside(self) -> play_mode | None:
+        '''プレー途中でも判定数に依存せず、JUDGEの見出しでレイアウトを特定する。'''
+        return self.is_play()
 
     def is_option(self) -> bool:
         '''オプション設定画面かどうかを判定し、判定結果(True/False)を返す
@@ -422,25 +419,11 @@ class ScreenReader:
         Returns:
             bool: 選曲画面であればTrue
         """
-        ret = False
         img = self.screen.original
-
-        hash_target = imagehash.hex_to_hash(PosMusicSelectScreen.HASH_SELECT)
-        img_1p = img.crop(PosMusicSelectScreen.IS_SELECT_1P)
-        h_1p = imagehash.average_hash(img_1p)
-        img_2p = img.crop(PosMusicSelectScreen.IS_SELECT_2P)
-        h_2p = imagehash.average_hash(img_2p)
-        ret = ((hash_target - h_1p) < 10) or ((hash_target - h_2p) < 10)
-        # キーボードプレイの場合
-        hash_target = imagehash.hex_to_hash(PosMusicSelectScreen.HASH_SELECT_KB)
-        img_1p = img.crop(PosMusicSelectScreen.IS_SELECT_KB_1P)
-        h_1p = imagehash.average_hash(img_1p)
-        img_2p = img.crop(PosMusicSelectScreen.IS_SELECT_KB_2P)
-        h_2p = imagehash.average_hash(img_2p)
-        ret |= ((hash_target - h_1p) < 10) or ((hash_target - h_2p) < 10)
-        #logger.debug(f"ret = {ret}")
-
-        return ret
+        for hash_select, area in PosMusicSelectScreen.select_guides():
+            if (imagehash.hex_to_hash(hash_select) - imagehash.average_hash(img.crop(area))) < 10:
+                return True
+        return False
 
     def is_result(self) -> bool:
         """リザルト画面かどうかを判定し、判定結果を返す
