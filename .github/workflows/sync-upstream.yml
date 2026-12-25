@@ -1,11 +1,9 @@
 name: Sync official daken
 
-# Daily: if dj-kata published a newer official release, merge it into live-judge,
+# On demand only (Actions tab > Run workflow): if dj-kata published a newer official release, merge it into live-judge,
 # set the version to <official>.1 and build + publish a Release (daken then offers the update).
 # On a merge conflict it opens an issue and changes nothing.
 on:
-  schedule:
-    - cron: '0 11 * * *'
   workflow_dispatch:
 
 permissions:
@@ -60,7 +58,7 @@ jobs:
         if: steps.v.outputs.new == 'true' && steps.merge.outputs.ok == 'false'
         run: |
           gh issue create --title "Official ${{ steps.v.outputs.up_ver }} conflicts with the custom changes" \
-            --body "The daily sync could not merge official release ${{ steps.v.outputs.up_tag }} into live-judge automatically. Nothing was changed. Merge it by hand (or ask Claude to), then run the 'Sync official daken' workflow again."
+            --body "The sync could not merge official release ${{ steps.v.outputs.up_tag }} into live-judge automatically. Nothing was changed. Merge it by hand (or ask Claude to), then run the 'Sync official daken' workflow again."
 
       - name: Set version, push, build and release
         if: steps.v.outputs.new == 'true' && steps.merge.outputs.ok == 'true'

@@ -36,7 +36,7 @@ To release: on GitHub go to Releases > Draft a new release, create the tag `v.<v
 
 ## Automatic official updates
 
-`.github/workflows/sync-upstream.yml` runs daily (and by hand from the Actions tab). If dj-kata has a newer official release, it merges it into `live-judge`, sets the version to `<official>.1`, and dispatches the build, which publishes the Release. On a merge conflict it opens an issue and changes nothing. The build fails (and nothing is published) if live_judge, the updater repo or `template/cryto` are missing after a merge.
+`.github/workflows/sync-upstream.yml` runs only when started by hand from the Actions tab (Run workflow); it no longer has a schedule. If dj-kata has a newer official release, it merges it into `live-judge`, sets the version to `<official>.1`, and dispatches the build, which publishes the Release. On a merge conflict it opens an issue and changes nothing. The build fails (and nothing is published) if live_judge, the updater repo or `template/cryto` are missing after a merge.
 Manual release: Actions > Build Windows > Run workflow on `live-judge` with `tag` = `v.<version>`.
 
 ## Play log ranks on every play
