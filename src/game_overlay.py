@@ -6,12 +6,15 @@ from pathlib import Path
 import sys
 import time
 
-from PySide6.QtCore import QLibraryInfo, QRectF, Qt, QtMsgType, QUrl, QUrlQuery, qInstallMessageHandler
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+import numpy as np
+from PySide6.QtCore import (QLibraryInfo, QRectF, QTime, Qt, QtMsgType, QUrl,
+                            QUrlQuery, qInstallMessageHandler)
+from PySide6.QtGui import QBitmap, QColor, QFont, QImage, QPainter, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QWidget, QVBoxLayout
 
 from src.classes import detect_mode
 from src.logger import get_logger
+from src.result_rival_images import ICON_SIZE
 from src.webengine_runtime import configure_frozen_webengine, validate_webengine_version
 
 logger = get_logger(__name__)
@@ -48,7 +51,9 @@ LOG_RECTS = {
 MISSING_CHART_RECT = (925, 407, 305, 80)
 # Between the clear-rate bar and rival-score panel on the selection screen.
 SELECT_DIFFICULTY_RECT = (628, 667, 620, 80)
-DAILY_STATS_SIZE = (390, 78)
+SELECT_PLAY_STATS_WIDTH = 268
+DAILY_STATS_SIZE = (390, 58)
+DAILY_STATS_CLOCK_HEIGHT = 34
 LOG_TEXT_SCALES = {'small': 1.0, 'medium': 1.25, 'large': 1.5}
 LOG_MAX_ROWS = {
     'song_history': {'medium': 16, 'large': 13},
@@ -102,8 +107,10 @@ def scaled_rect(rect, game_bbox):
             max(1, round(width * sx)), max(1, round(height * sy)))
 
 
-def daily_stats_rect(position):
+def daily_stats_rect(position, show_clock=False):
     width, height = DAILY_STATS_SIZE
+    if show_clock:
+        height += DAILY_STATS_CLOCK_HEIGHT
     margin = 18
     positions = {
         'top_left': (margin, margin),
@@ -193,14 +200,17 @@ def select_difficulty_rows(data):
         ('  ', '#ffffff'),
     ]
     rows = []
-    if style == 'sp' and level in (11, 12):
+    if (style == 'sp' and level in (11, 12)
+            and (level == 12 or data.get('sp11_enabled'))):
         clear = _display_value(data.get(f'sp{level}_clear'))
         hard = _display_value(data.get(f'sp{level}_hard'))
         if clear or hard:
+            clear_color = '#b6ff70' if level == 11 else '#9ee7ff'
+            hard_color = '#ffb060' if level == 11 else '#ff86b4'
             rows.append(heading + [
-                ('ノマゲ ', '#ffffff'), (clear or '?', '#9ee7ff'),
+                ('ノマゲ ', '#ffffff'), (clear or '?', clear_color),
                 ('  /  ', '#888888'), ('ハード ', '#ffffff'),
-                (hard or '?', '#ff86b4'),
+                (hard or '?', hard_color),
             ])
     elif style == 'dp':
         unofficial = _display_value(data.get('dp_unofficial'))
@@ -225,6 +235,13 @@ def select_difficulty_rows(data):
                         row.append(('  /  ', '#888888'))
                     row.extend(((f'{label} ', '#ce93d8'), (value, value_color)))
                 rows.append(row)
+    sp_level_clear = _display_value(data.get('sp_level_clear'))
+    if (data.get('sp_level_enabled') and style == 'sp'
+            and level in (9, 10) and sp_level_clear):
+        rows.append(heading + [
+            ('ノマゲ以下難易度  ', '#ffffff'),
+            (sp_level_clear, '#9ee7ff'),
+        ])
     katate = _display_value(data.get('katate_band'))
     if data.get('katate_enabled') and style == 'sp' and katate:
         rows.append([
@@ -234,27 +251,86 @@ def select_difficulty_rows(data):
     return rows
 
 
+def select_play_stats(data):
+    """単曲ログの PLAY COUNT と同じラベル・配色で回数を並べる。"""
+    if data.get('counter_play_count') is None:
+        return None
+    counts = [('INFDC', str(data['counter_play_count']), '#b9d9ff')]
+    official = data.get('official_play_count')
+    if official is not None:
+        counts.append(('CSV', str(official), '#ffe7a3'))
+    return counts, data.get('last_played_at') or '—'
+
+
 def select_difficulty_lines(data):
     return [''.join(text for text, _color in row) for row in select_difficulty_rows(data)]
 
 
+# Windows 10 cannot exclude per-pixel-alpha windows from capture; use a color key there.
+_USE_COLOR_KEY = sys.platform == 'win32' and sys.getwindowsversion().platform_version[2] < 22000
+
+
 class OverlayWindow(QWidget):
-    def __init__(self):
+    COLOR_KEY = QColor(255, 0, 255)
+
+    def __init__(self, color_key_fallback=True):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
                          | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus)
-        self.setAttribute(Qt.WA_TranslucentBackground)
+        self._color_key = color_key_fallback and _USE_COLOR_KEY
+        if not self._color_key:
+            self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setFocusPolicy(Qt.NoFocus)
         self._desktop_rect = None
         self._next_topmost_refresh = 0
         if sys.platform == 'win32':
+            if self._color_key:
+                self._apply_color_key()
             affinity = ctypes.windll.user32.SetWindowDisplayAffinity
             affinity.argtypes = (wintypes.HWND, wintypes.DWORD)
             affinity.restype = wintypes.BOOL
             # Keep overlays out of desktop/GDI captures used by OCR.
             if not affinity(int(self.winId()), 0x11):  # WDA_EXCLUDEFROMCAPTURE
                 logger.warning('Could not exclude game overlay from screen capture')
+
+    def _apply_color_key(self):
+        user32 = ctypes.windll.user32
+        hwnd = wintypes.HWND(int(self.winId()))
+        user32.SetWindowLongW(hwnd, -20, user32.GetWindowLongW(hwnd, -20) | 0x80000)  # WS_EX_LAYERED
+        user32.SetLayeredWindowAttributes(hwnd, 0xFF00FF, 0, 0x1)  # COLOR_KEY, LWA_COLORKEY
+
+    def paint_content(self, painter):
+        pass
+
+    def paintEvent(self, event):
+        if not self._color_key:
+            self.paint_content(QPainter(self))
+            return
+        # Draw the translucent design, flatten it on black and key out the empty pixels.
+        dpr = self.devicePixelRatioF()
+        layer = QImage(max(1, round(self.width() * dpr)), max(1, round(self.height() * dpr)),
+                       QImage.Format_ARGB32_Premultiplied)
+        layer.setDevicePixelRatio(dpr)
+        layer.fill(Qt.transparent)
+        painter = QPainter(layer)
+        self.paint_content(painter)
+        painter.end()
+        layer.setDevicePixelRatio(1)
+        flat = QImage(layer.size(), QImage.Format_RGB32)
+        flat.fill(Qt.black)
+        painter = QPainter(flat)
+        painter.drawImage(0, 0, layer)
+        painter.end()
+        # Keep the key color in drawn content (e.g. user rival images) from turning transparent.
+        pixels = np.frombuffer(flat.bits(), np.uint32)
+        pixels[pixels == 0xFFFF00FF] = 0xFFFF00FE
+        painter = QPainter(flat)
+        painter.setClipRegion(QRegion(flat.rect()) - QRegion(QBitmap.fromImage(layer.createAlphaMask())))
+        painter.fillRect(flat.rect(), self.COLOR_KEY)
+        painter.end()
+        flat.setDevicePixelRatio(dpr)
+        QPainter(self).drawImage(0, 0, flat)
 
     def present(self, rect):
         geometry_changed = self._desktop_rect != rect
@@ -270,6 +346,8 @@ class OverlayWindow(QWidget):
             self.resize(max(1, round(rect[2] / dpr)), max(1, round(rect[3] / dpr)))
         if needs_show:
             self.show()
+            if self._color_key:
+                self._apply_color_key()
         if sys.platform == 'win32':
             now = time.monotonic()
             if not (geometry_changed or needs_show or now >= self._next_topmost_refresh):
@@ -287,6 +365,35 @@ class OverlayWindow(QWidget):
                 logger.warning('Failed to position game overlay: %s', rect)
 
 
+class RivalImageOverlay(OverlayWindow):
+    """ライバル欄の右端だけを覆う透過ウィンドウ。"""
+
+    def __init__(self):
+        super().__init__()
+        self.placements = []
+        self.pixmaps = []
+
+    def show_images(self, placements, bbox):
+        if self.placements != placements:
+            self.placements = placements
+            self.pixmaps = []
+            for item in placements:
+                pixmap = QPixmap()
+                pixmap.loadFromData(item.png)
+                self.pixmaps.append(pixmap)
+            self.update()
+        width, height = ICON_SIZE
+        first = placements[0]
+        self.strip_height = placements[-1].y - first.y + height
+        self.present(scaled_rect((first.x, first.y, width, self.strip_height), bbox))
+
+    def paint_content(self, painter):
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.scale(self.width() / ICON_SIZE[0], self.height() / self.strip_height)
+        for item, pixmap in zip(self.placements, self.pixmaps):
+            painter.drawPixmap(0, item.y - self.placements[0].y, pixmap)
+
+
 class RandomLaneOverlay(OverlayWindow):
     def __init__(self):
         super().__init__()
@@ -298,8 +405,7 @@ class RandomLaneOverlay(OverlayWindow):
             self.layout_text = layout
             self.update()
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
+    def paint_content(self, painter):
         # Same panel/key geometry as the original, with this app's lane colors.
         painter.scale(self.width() / 470, self.height() / 96)
         painter.fillRect(QRectF(0, 0, 470, 96), QColor('#171717'))
@@ -316,8 +422,7 @@ class RandomLaneOverlay(OverlayWindow):
 
 
 class MissingChartOverlay(OverlayWindow):
-    def paintEvent(self, event):
-        painter = QPainter(self)
+    def paint_content(self, painter):
         painter.setRenderHint(QPainter.Antialiasing)
         painter.scale(self.width() / MISSING_CHART_RECT[2], self.height() / MISSING_CHART_RECT[3])
         rect = QRectF(2, 2, MISSING_CHART_RECT[2] - 4, MISSING_CHART_RECT[3] - 4)
@@ -333,69 +438,144 @@ class SelectionDifficultyOverlay(OverlayWindow):
     def __init__(self):
         super().__init__()
         self.rows = []
+        self.play_stats = None
 
-    def set_data(self, data):
-        rows = select_difficulty_rows(data)
-        if rows != self.rows:
+    def set_data(self, rows, play_stats):
+        if rows != self.rows or play_stats != self.play_stats:
             self.rows = rows
+            self.play_stats = play_stats
             self.update()
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
+    def paint_content(self, painter):
         painter.setRenderHint(QPainter.Antialiasing)
         painter.scale(self.width() / SELECT_DIFFICULTY_RECT[2],
                       self.height() / SELECT_DIFFICULTY_RECT[3])
-        rect = QRectF(1, 1, SELECT_DIFFICULTY_RECT[2] - 2, SELECT_DIFFICULTY_RECT[3] - 2)
+        width, height = SELECT_DIFFICULTY_RECT[2:]
+        difficulty_width = width - SELECT_PLAY_STATS_WIDTH if self.play_stats else width
+        left = 0 if self.rows else difficulty_width
+        rect = QRectF(left + 1, 1, width - left - 2, height - 2)
         painter.setBrush(QColor(8, 16, 28, 218))
         painter.setPen(QPen(QColor('#35d9ff'), 2))
         painter.drawRoundedRect(rect, 6, 6)
-        painter.setFont(QFont('Meiryo UI', 18, QFont.Bold))
+        if self.play_stats:
+            self._draw_play_stats(painter, difficulty_width)
+        if not self.rows:
+            return
+        font = QFont('Meiryo UI', 18, QFont.Bold)
+        if self.play_stats:
+            font.setPixelSize(18)
+        painter.setFont(font)
         line_height = 31 if len(self.rows) > 1 else 40
-        top = (SELECT_DIFFICULTY_RECT[3] - line_height * len(self.rows)) / 2
+        top = (height - line_height * len(self.rows)) / 2
         metrics = painter.fontMetrics()
+        inset = 10 if self.play_stats else 14
+        available = difficulty_width - 2 * inset
         for index, row in enumerate(self.rows):
-            x = 14
-            for text, color in row:
-                width = metrics.horizontalAdvance(text)
+            widths = [metrics.horizontalAdvance(text) for text, _ in row]
+            painter.save()
+            painter.translate(inset, top + index * line_height)
+            if sum(widths) > available:
+                painter.scale(available / sum(widths), 1)
+            x = 0
+            for (text, color), width in zip(row, widths):
                 painter.setPen(QColor(color))
-                painter.drawText(QRectF(x, top + index * line_height, width + 3, line_height),
+                painter.drawText(QRectF(x, 0, width + 3, line_height),
                                  Qt.AlignVCenter | Qt.AlignLeft, text)
                 x += width
+            painter.restore()
+
+    def _draw_play_stats(self, painter, left):
+        counts, last_played = self.play_stats
+        count_width = 126
+        date_width = SELECT_PLAY_STATS_WIDTH - count_width
+        painter.save()
+        painter.translate(left, 0)
+        painter.setPen(QColor('#445577'))
+        if self.rows:
+            painter.drawLine(0, 8, 0, 72)
+        painter.drawLine(count_width, 8, count_width, 72)
+
+        def draw(text, x, y, width, size, color='#ffffff', align=Qt.AlignCenter):
+            font = QFont('Arial', -1, QFont.Bold)
+            font.setPixelSize(size)
+            painter.setFont(font)
+            text_width = painter.fontMetrics().horizontalAdvance(text)
+            if text_width > width:
+                font.setPixelSize(max(1, int(size * width / text_width)))
+                painter.setFont(font)
+            painter.setPen(QColor(color))
+            painter.drawText(QRectF(x, y, width, 23), align | Qt.AlignVCenter, text)
+            return font.pixelSize()
+
+        draw('PLAY COUNT', 0, 3, count_width, 15, '#ce93d8')
+        draw('LAST PLAYED', count_width, 3, date_width, 15, '#ce93d8')
+        for index, (label, value, color) in enumerate(counts):
+            y = 26 + index * 23 if len(counts) == 2 else 37
+            draw(label, 11, y, 52, 15, color, Qt.AlignLeft)
+            draw(value, 64, y, 51, 21, align=Qt.AlignRight)
+        date, _, clock = last_played.partition(' ')
+        date_size = draw(date, count_width, 26 if clock else 37, date_width, 19)
+        if clock:
+            draw(clock, count_width, 49, date_width, date_size)
+        painter.restore()
 
 
 class DailyStatsOverlay(OverlayWindow):
     def __init__(self):
         super().__init__()
         self.data = {}
+        self.show_clock = False
+        self.clock_text = ''
 
-    def set_data(self, data):
+    def set_data(self, data, show_clock=False):
         data = data or {}
+        changed = data != self.data or show_clock != self.show_clock
         if data != self.data:
             self.data = dict(data)
+        self.show_clock = show_clock
+        if show_clock:
+            text = QTime.currentTime().toString('HH:mm')
+            if text != self.clock_text:
+                self.clock_text = text
+                changed = True
+        if changed:
             self.update()
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
+    def paint_content(self, painter):
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.scale(self.width() / DAILY_STATS_SIZE[0], self.height() / DAILY_STATS_SIZE[1])
-        rect = QRectF(1, 1, DAILY_STATS_SIZE[0] - 2, DAILY_STATS_SIZE[1] - 2)
+        panel_width, stats_height = DAILY_STATS_SIZE
+        clock_height = DAILY_STATS_CLOCK_HEIGHT if self.show_clock else 0
+        height = stats_height + clock_height
+        painter.scale(self.width() / panel_width, self.height() / height)
+        rect = QRectF(1, 1, panel_width - 2, height - 2)
         painter.setBrush(QColor(5, 12, 22, 210))
         painter.setPen(QPen(QColor('#28cfff'), 2))
         painter.drawRoundedRect(rect, 7, 7)
-        painter.setPen(QColor('#8bdfff'))
-        painter.setFont(QFont('Arial', 12, QFont.Bold))
-        painter.drawText(QRectF(12, 5, 65, 20), Qt.AlignLeft | Qt.AlignVCenter, 'TODAY')
+        if self.show_clock:
+            painter.setPen(QPen(QColor('#28cfff'), 1))
+            painter.drawLine(1, clock_height, panel_width - 1, clock_height)
+            painter.setPen(QColor('#ffffff'))
+            painter.setFont(QFont('Consolas', 18, QFont.Bold))
+            painter.drawText(
+                QRectF(1, 1, panel_width - 2, clock_height - 1),
+                Qt.AlignCenter,
+                self.clock_text,
+            )
         values = daily_stats_values(self.data)
         widths = (90, 155, 120)
         x = 12
-        for (label, value), width in zip(values, widths):
+        for (label, value), column_width in zip(values, widths):
             painter.setPen(QColor('#a9b8c8'))
             painter.setFont(QFont('Arial', 9, QFont.Bold))
-            painter.drawText(QRectF(x, 27, width, 14), Qt.AlignLeft | Qt.AlignVCenter, label)
+            painter.drawText(
+                QRectF(x, clock_height + 7, column_width, 14), Qt.AlignLeft | Qt.AlignVCenter, label
+            )
             painter.setPen(QColor('#ffffff'))
             painter.setFont(QFont('Consolas', 20, QFont.Bold))
-            painter.drawText(QRectF(x, 40, width, 31), Qt.AlignLeft | Qt.AlignVCenter, value)
-            x += width
+            painter.drawText(
+                QRectF(x, clock_height + 20, column_width, 31), Qt.AlignLeft | Qt.AlignVCenter, value
+            )
+            x += column_width
 
 
 class HtmlLogOverlay(OverlayWindow):
@@ -405,7 +585,7 @@ class HtmlLogOverlay(OverlayWindow):
             paths = configure_frozen_webengine(Path(sys.executable).parent)
             logger.info('Qt WebEngine runtime: %s', paths)
         validate_webengine_version(QLibraryInfo.version().toString())
-        super().__init__()
+        super().__init__(color_key_fallback=False)
         # Do not start Chromium or load its libraries while overlays are disabled
         # or when only the native RANDOM panel is enabled.
         from PySide6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile,
@@ -477,6 +657,7 @@ class GameOverlay:
         self.template_dir = Path(template_dir) if template_dir else base / 'template'
         self.error_callback = error_callback
         self.random_window = None
+        self.rival_image_window = None
         self.log_window = None
         self.missing_chart_window = None
         self.difficulty_window = None
@@ -505,30 +686,35 @@ class GameOverlay:
             self._game_bbox = self._target.get_target_bbox()
         return self._game_bbox
 
-    def update(self, mode, state, port, capture_ready=True, select_data=None, daily_stats=None):
+    def update(self, mode, state, port, capture_ready=True, select_data=None, daily_stats=None,
+               rival_images=None):
         if self._closed:
             return
         item = visible_overlay(self.config, mode, state, capture_ready)
         select_data = select_data or {}
-        difficulty_lines = select_difficulty_lines(select_data)
-        show_missing = (
-            self.config.enable_game_overlay and capture_ready and mode == detect_mode.select
-            and self.config.overlay_missing_chart and select_data.get('missing_chart') is True
-        )
-        show_difficulty = (
-            self.config.enable_game_overlay and capture_ready and mode == detect_mode.select
-            and self.config.overlay_chart_difficulty and bool(difficulty_lines)
-        )
+        selecting = self.config.enable_game_overlay and capture_ready and mode == detect_mode.select
+        chart_rows = (select_difficulty_rows(select_data)
+                      if selecting and self.config.overlay_chart_difficulty else [])
+        play_stats = (select_play_stats(select_data)
+                      if selecting and self.config.overlay_chart_play_stats else None)
+        show_missing = (selecting and self.config.overlay_missing_chart
+                        and select_data.get('missing_chart') is True)
+        show_chart = bool(chart_rows or play_stats)
         daily_enabled = self.config.enable_game_overlay and self.config.overlay_daily_stats
         daily_period = getattr(self.config, 'overlay_daily_stats_period', 'always')
         period_matches = daily_stats_period_matches(daily_period, mode)
         show_daily = daily_enabled and period_matches
-        target_checked = bool(item or show_missing or show_difficulty or show_daily)
+        show_rivals = (
+            self.config.enable_game_overlay and capture_ready and mode == detect_mode.result
+            and self.config.overlay_rival_images and bool(rival_images)
+        )
+        target_checked = bool(item or show_missing or show_chart or show_daily or show_rivals)
         bbox = self._target_bbox() if target_checked else None
         valid_bbox = bool(bbox and bbox[2] > bbox[0] and bbox[3] > bbox[1])
         if not valid_bbox:
             item = None
-            show_missing = show_difficulty = show_daily = False
+            show_missing = show_chart = show_daily = show_rivals = False
+        show_clock = show_daily and getattr(self.config, 'overlay_daily_stats_clock', False)
         daily_visibility_state = (
             show_daily, daily_enabled, daily_period, mode, period_matches,
             valid_bbox if target_checked else None,
@@ -546,8 +732,9 @@ class GameOverlay:
             self.log_window.hide()
         for window, visible in (
             (self.missing_chart_window, show_missing),
-            (self.difficulty_window, show_difficulty),
+            (self.difficulty_window, show_chart),
             (self.daily_stats_window, show_daily),
+            (self.rival_image_window, show_rivals),
         ):
             if window is not None and not visible:
                 window.hide()
@@ -567,38 +754,52 @@ class GameOverlay:
                     item, port, show_lane_numbers=self.config.overlay_show_lane_numbers,
                     max_rows=max_rows, text_scale=text_scale,
                 )
-                self.log_window.present(scaled_rect(LOG_RECTS[item], bbox))
+                log_rect = LOG_RECTS[item]
+                if item == 'song_history' and show_rivals:
+                    left, top, width, height = log_rect
+                    # 2Pではライバル欄のすぐ右に履歴がある。右端を保って少し詰める。
+                    rival_x = rival_images[0].x
+                    if rival_x < left:
+                        inset = max(0, rival_x + ICON_SIZE[0] + 4 - left)
+                        log_rect = left + inset, top, width - inset, height
+                self.log_window.present(scaled_rect(log_rect, bbox))
             except Exception:
                 self._log_failed = True
                 logger.exception('Failed to initialize game log overlay')
                 if self.error_callback:
                     self.error_callback()
+        if show_rivals:
+            if self.rival_image_window is None:
+                self.rival_image_window = RivalImageOverlay()
+            self.rival_image_window.show_images(rival_images, bbox)
         if show_missing:
             if self.missing_chart_window is None:
                 self.missing_chart_window = MissingChartOverlay()
             self.missing_chart_window.present(scaled_rect(MISSING_CHART_RECT, bbox))
-        if show_difficulty:
+        if show_chart:
             if self.difficulty_window is None:
                 self.difficulty_window = SelectionDifficultyOverlay()
-            self.difficulty_window.set_data(select_data)
+            self.difficulty_window.set_data(chart_rows, play_stats)
             self.difficulty_window.present(scaled_rect(SELECT_DIFFICULTY_RECT, bbox))
         if show_daily:
             if self.daily_stats_window is None:
                 self.daily_stats_window = DailyStatsOverlay()
-            self.daily_stats_window.set_data(daily_stats)
+            self.daily_stats_window.set_data(daily_stats, show_clock=show_clock)
             self.daily_stats_window.present(scaled_rect(
-                daily_stats_rect(self.config.overlay_daily_stats_position), bbox
+                daily_stats_rect(self.config.overlay_daily_stats_position, show_clock), bbox
             ))
 
     def close(self):
         self._closed = True
         for window in (self.random_window, self.log_window, self.missing_chart_window,
-                       self.difficulty_window, self.daily_stats_window):
+                       self.difficulty_window, self.daily_stats_window, self.rival_image_window):
             if window is not None:
                 window.close()
                 window.deleteLater()
         self.random_window = self.log_window = self.missing_chart_window = None
-        self.difficulty_window = self.daily_stats_window = self._target = None
+        self.difficulty_window = self.daily_stats_window = None
+        self.rival_image_window = None
+        self._target = None
         self._log_failed = False
         self._game_bbox = None
         self._next_target_check = 0

@@ -118,6 +118,7 @@ build_exe_options = {
         "src.classes",
         "src.funcs",
         "src.logger",
+        "stream_helper_core.loopback_http",
         "src.obs_control",
         "src.result",
         "src.database_sqlite",
@@ -133,6 +134,7 @@ build_exe_options = {
         "src.random_lane_analysis",
         "src.random_lane_templates",
         "src.spout_capture",
+        "src.performance",
         "src.mobile_http_server",
         "src.game_overlay",
         "src.webengine_runtime",
@@ -154,6 +156,9 @@ build_exe_options = {
     
     # 除外するパッケージ（サイズ削減のため）
     "excludes": [
+        # infnotebook/define.py is copied as a file, not a ZIP module.
+        # Keep the unrelated top-level name out of library.zip.
+        "define",
         # 認証情報の平文版は除外（暗号化版を使用）
         "src.credentials",
         "credentials",

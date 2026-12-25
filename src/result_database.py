@@ -14,6 +14,8 @@ from .logger import get_logger
 from .config import Config
 from .database_sqlite import SQLiteDatabase
 
+from src import performance as perf
+
 logger = get_logger(__name__)
 import os
 import sys
@@ -22,6 +24,7 @@ import math
 import bz2, pickle
 import traceback
 import functools
+import base64
 import csv
 import json
 import urllib.parse
@@ -34,6 +37,20 @@ import tempfile
 from io import BytesIO
 
 from PIL import Image
+
+
+def _same_storage(method):
+    """Discard mixed-account responses without holding the writer lock during aggregation."""
+    @functools.wraps(method)
+    def read(self, *args, **kwargs):
+        while True:
+            with self._database_lock:
+                storage = self.database
+            response = method(self, *args, **kwargs)
+            with self._database_lock:
+                if storage is self.database:
+                    return response
+    return read
 
 
 def _to_int_or_none(value):
@@ -68,6 +85,16 @@ def _get_katate_band(songinfo):
     return None
 
 
+def _get_sp_level_clear(songinfo):
+    """譜面レベルに対応するSP☆9/☆10ノマゲ以下難易度を返す。"""
+    if not songinfo or getattr(songinfo, "play_style", None) != play_style.sp:
+        return None
+    level = _to_int_or_none(getattr(songinfo, "level", None))
+    if level in (9, 10):
+        return getattr(songinfo, f"sp{level}_clear", None)
+    return None
+
+
 def _mobile_chart_id(title, style, diff, battle: bool = False):
     chart_id = calc_chart_id(title, style, diff, battle=battle)
     if chart_id and battle:
@@ -85,19 +112,25 @@ def _mobile_result_image_id(index: int, result: OneResult) -> str:
     return f"{index}-{int(result.timestamp)}"
 
 
-def _ws_broadcast(ws_method_name: str):
-    """WebSocket配信用デコレータ。ws_serverがNoneなら何もしない。"""
+def _ws_broadcast(ws_method_name: str, *, return_data: bool = False):
+    """WebSocket配信用デコレータ。画面でも使うデータはサーバーの有無にかかわらず返す。"""
 
     def decorator(func):
         @functools.wraps(func)
         def wrapper(self, *args, **kwargs):
-            if self.ws_server is None:
+            server = self.ws_server
+            generation = getattr(server, "generation", None)
+            if server is None and not return_data:
                 return
+            data = None
             try:
                 data = func(self, *args, **kwargs)
-                getattr(self.ws_server, ws_method_name)(data)
+                if server is not None and self.ws_server is server:
+                    getattr(server, ws_method_name)(data, generation=generation)
             except Exception as e:
                 logger.error(f"{func.__name__} エラー: {traceback.format_exc()}")
+            if return_data:
+                return data
 
         return wrapper
 
@@ -123,6 +156,8 @@ def _extract_songinfo_fields(songinfo) -> dict:
         fields[key] = str(val) if val else ""
     katate_band = _get_katate_band(songinfo)
     fields["katate_band"] = str(katate_band) if katate_band else ""
+    sp_level_clear = _get_sp_level_clear(songinfo)
+    fields["sp_level_clear"] = str(sp_level_clear) if sp_level_clear else ""
     return fields
 
 
@@ -144,6 +179,11 @@ class ResultDatabase:
         self.database = SQLiteDatabase(self.storage_path)
         self._persisted_rows = {}
         self._database_lock = threading.RLock()
+        self.revision = 0
+        self._best_revision = 0
+        self._level_cache = None
+        self.current_history = None
+        self._history_cache = None
 
         # WebSocketサーバー関連の初期化
         self.config = config
@@ -212,7 +252,6 @@ class ResultDatabase:
         self.ws_server = DataWebSocketServer(self.config.websocket_data_port)
         self.ws_server.start(self.ws_loop)
 
-        logger.info(f"WebSocketサーバー起動: ポート {self.config.websocket_data_port}")
 
     def _init_mobile_http_server(self):
         """スマホ向けHTTPサーバーを初期化。"""
@@ -266,18 +305,29 @@ class ResultDatabase:
         import asyncio
 
         asyncio.set_event_loop(self.ws_loop)
-        self.ws_loop.run_forever()
+        try:
+            self.ws_loop.run_forever()
+        finally:
+            self.ws_loop.close()
 
     def shutdown_servers(self):
         """サーバーを停止（アプリケーション終了時に呼び出す）"""
-        if self.ws_server:
-            self.ws_server.stop()
+        if self.ws_server and self.ws_loop:
+            def stopped(future):
+                try:
+                    future.result()
+                except Exception:
+                    logger.exception("WebSocket終了エラー")
+                finally:
+                    self.ws_loop.call_soon_threadsafe(self.ws_loop.stop)
+
+            if not getattr(self, "_ws_shutdown_requested", False):
+                self.ws_server.stop().add_done_callback(stopped)
+                self._ws_shutdown_requested = True
         with self._mobile_api_lock:
             if self.mobile_http_server:
                 self.mobile_http_server.stop()
                 self.mobile_http_server = None
-        if self.ws_loop:
-            self.ws_loop.call_soon_threadsafe(self.ws_loop.stop)
         with self._result_image_cache_lock:
             self._result_image_cache.clear()
             self._result_image_cache_dir.cleanup()
@@ -314,6 +364,14 @@ class ResultDatabase:
         """RANDOM配置の状態を既存のWebSocketサーバーへ渡す。"""
         return data
 
+    @_ws_broadcast("update_rival_images")
+    def broadcast_rival_images(self, placements):
+        """名前や元画像は送らず、表示用のPNGと座標だけを配信する。"""
+        return {'items': [
+            {'x': x, 'y': y, 'png': base64.b64encode(png).decode('ascii')}
+            for x, y, png in placements
+        ]}
+
     @_ws_broadcast("update_option_data")
     def broadcast_option_data(self, option: CurrentOption):
         """グラフデータをWebSocketで配信"""
@@ -324,7 +382,6 @@ class ResultDatabase:
         """本日の更新データをWebSocketで配信"""
         return self.get_today_updates_data(start_time)
 
-    @_ws_broadcast("update_history_cursong_data")
     def broadcast_history_cursong_data(
         self,
         title: str,
@@ -335,10 +392,41 @@ class ResultDatabase:
         allscratch: bool = False,
         regularspeed: bool = False,
     ):
-        """履歴データをWebSocketで配信"""
-        return self.get_history_cursong_data(
-            title, style, difficulty, battle, playspeed, allscratch, regularspeed
-        )
+        """履歴データをWebSocketで配信し、選曲オーバーレイでも使えるよう返す。"""
+        if not title or style is None or difficulty is None:
+            return None
+        publisher = self.ws_server
+        generation = getattr(publisher, "generation", None)
+        storage = self.database
+        args = (title, style, difficulty, battle, playspeed, allscratch, regularspeed)
+        settings = tuple(getattr(self.config, name, False) for name in (
+            "include_legacy_v2_logs", "enable_katate_difficulty_display",
+            "enable_sp11_difficulty_display", "enable_sp_level_difficulty_display",
+        ))
+        rivals = getattr(self.rival_manager, "rivals", None)
+        key = (args, self.revision, settings, getattr(self.song_database, "revision", 0))
+        if self._history_cache:
+            old_key, old_rivals, paths, data, server = self._history_cache
+            if (key == old_key and old_rivals is rivals and server is self.ws_server
+                    and all(path.is_file() == available for path, available in paths.items())):
+                perf.count("history.reused")
+                return data
+        try:
+            paths = {}
+            data = self.get_history_cursong_data(*args, image_paths=paths)
+            with self._database_lock:
+                if storage is not self.database or publisher is not self.ws_server:
+                    return None
+                if publisher is not None:
+                    if generation != publisher.generation:
+                        return None
+                    publisher.update_history_cursong_data(data, generation=generation)
+                self.current_history = args
+                self._history_cache = (key, rivals, paths, data, publisher)
+            return data
+        except Exception:
+            self._history_cache = None
+            logger.exception("履歴の作成・配信に失敗しました")
 
     @_ws_broadcast("update_today_stats_data")
     def broadcast_today_stats_data(self, start_time: int):
@@ -463,6 +551,136 @@ class ResultDatabase:
             result.lane_layout = getattr(previous, "lane_layout", None)
         self.results[index] = result
 
+    def _save_fields(self, row, *fields):
+        # Called under _database_lock. Preserve unrelated, uncommitted edits.
+        saved = self._persisted_rows[row.id]
+        values = self._result_to_row(row)
+        changes = {name: values[name] for name in fields if values[name] != saved[name]}
+        if changes:
+            with self.database.transaction():
+                self.database.update_result(row.id, changes)
+            saved.update(changes)
+            self.revision += 1
+        return bool(changes)
+
+    def save_image_path(self, row, path):
+        with self._database_lock:
+            previous = getattr(row, "image_path", None)
+            row.image_path = path
+            try:
+                if getattr(row, "id", None) in self._persisted_rows and any(r is row for r in self.results):
+                    self._save_fields(row, "image_path")
+                else:
+                    self.save()
+            except Exception:
+                row.image_path = previous
+                raise
+
+    def update_bpim2(self, storage, snapshot, detail):
+        """A search result is a detached copy. Only edit its original, unchanged row."""
+        with self._database_lock:
+            if storage is not self.database or getattr(snapshot, "id", None) is None:
+                return False
+            row = next((r for r in self.results if getattr(r, "id", None) == snapshot.id), None)
+            if row is None or row != snapshot:
+                return False
+            previous = row.bpim2, getattr(row, "bpim2_arena_averages", None)
+            updated = detail.value, detail.arena_averages
+            row.bpim2, row.bpim2_arena_averages = updated
+            try:
+                return self._save_fields(row, "bpim2", "bpim2_arena_averages_json")
+            except Exception:
+                row.bpim2, row.bpim2_arena_averages = previous
+                raise
+
+    def commit_csv(self, deleted, changes, additions):
+        """Caller holds _database_lock. Publish only the CSV delta after commit."""
+        if not (deleted or changes or additions):
+            return
+        updates = {}
+        assigned = []
+        with self.database.transaction():
+            self.database.delete_results(set(deleted))
+            for row_id, row in changes.items():
+                fields = dict(registered_at=row.registered_at,
+                              official_play_count=row.official_play_count)
+                self.database.update_result(row_id, fields)
+                updates[row_id] = fields
+            sequence = self.database.next_sequence()
+            for row in additions:
+                values = self._result_to_row(row)
+                values["sequence"] = sequence
+                sequence += 1
+                assigned.append((row, self.database.insert_result(values), values))
+        for row_id in deleted:
+            del self._persisted_rows[row_id]
+        kept = []
+        for row in self.results:
+            row_id = getattr(row, "id", None)
+            if row_id in deleted:
+                continue
+            if row_id in updates:
+                vars(row).update(updates[row_id])
+                self._persisted_rows[row_id].update(updates[row_id])
+            kept.append(row)
+        for row, row_id, values in assigned:
+            row.id = row_id
+            self._persisted_rows[row_id] = values
+            kept.append(row)
+        self.results = kept
+        self.revision += 1
+        self._invalidate_levels()
+
+    @perf.timed
+    def persist_one(self, result, *, expected_storage=None):
+        """Return saved, duplicate or rejected. Storage failures propagate for retry."""
+        with self._database_lock:
+            if expected_storage is not None and expected_storage is not self.database:
+                raise RuntimeError("保存先が変更されたため取込を中止しました")
+            count = len(self.results)
+            # Only a result can replace an unknown-option row in place.
+            before = self.results.copy() if result.detect_mode == detect_mode.result else None
+            original = vars(result).copy()
+            try:
+                added, match = self._try_add(result)
+                if added:
+                    if len(self.results) == count + 1:
+                        values = self._result_to_row(result)
+                        with self.database.transaction():
+                            values["sequence"] = self.database.next_sequence()
+                            row_id = self.database.insert_result(values)
+                        result.id = row_id
+                        self._persisted_rows[row_id] = values
+                        self.revision += 1
+                        if result.detect_mode != detect_mode.play:
+                            self._invalidate_levels()
+                    else:
+                        index = next(i for i, row in enumerate(self.results) if row is result)
+                        row_id = before[index].id
+                        values = self._result_to_row(result)
+                        values["sequence"] = self._persisted_rows[row_id]["sequence"]
+                        with self.database.transaction():
+                            self.database.update_result(row_id, values)
+                        result.id = row_id
+                        self._persisted_rows[row_id] = values
+                        self.revision += 1
+                        self._invalidate_levels()
+                    return "saved"
+                if match is not None:
+                    saved = self._persisted_rows.get(getattr(match, "id", None))
+                    if saved and dict(self._result_to_row(match), sequence=saved["sequence"]) == saved:
+                        return "duplicate"
+                return "rejected"
+            except Exception:
+                logger.exception("単件保存に失敗")
+                if before is None:
+                    del self.results[count:]
+                else:
+                    self.results[:] = before
+                vars(result).clear()
+                vars(result).update(original)
+                raise
+
     def add(self, result: OneResult) -> bool:
         """リザルト登録用関数。chart_id情報を何も渡さなくても受ける(途中落ちのノーツ数保存用)
 
@@ -472,22 +690,28 @@ class ResultDatabase:
         Return:
             bool(True:登録された / False:登録済み等の理由で却下された)
         """
+        added, _ = self._try_add(result)
+        return added
+
+    def _try_add(self, result):
+        """Return the insertion decision and any matching row in one pass."""
         if result.detect_mode == detect_mode.play:
             self.results.append(result)
             logger.info(
                 f"result added! hash:{hash(result)}, len:{len(self.results)}, result:{result}"
             )
-            return True
+            return True, None
         else:
             if result.lamp is None or result.score is None:
                 logger.warning(f"result rejected (lamp or score missing): {result}")
-                return False
+                return False, None
             if self._is_unknown_option_result(result):
                 logger.warning(f"result rejected (unknown option): {result}")
-                return False
+                return False, None
+            match = next((row for row in self.results if row is result or row == result), None)
+            if match is not None:
+                return False, match
             if result.detect_mode == detect_mode.result:
-                if result in self.results:
-                    return False
                 unknown_index = self._find_unknown_option_result_index(result)
                 if unknown_index is not None:
                     battle = True if result.option and result.option.battle else False
@@ -506,33 +730,30 @@ class ResultDatabase:
                         f"result option resolved! hash:{hash(result)}, "
                         f"index:{unknown_index}, len:{len(self.results)}, result:{result}"
                     )
-                    return True
-            if result not in self.results:
-                battle = True if result.option and result.option.battle else False
-                if result.pre_lamp is None:
-                    result.pre_score, result.pre_bp, result.pre_lamp = self.get_best(
-                        title=result.title,
-                        style=result.play_style,
-                        difficulty=result.difficulty,
-                        battle=battle,
-                        playspeed=result.playspeed,
-                        allscratch=result.option.allscratch,
-                        regularspeed=result.option.regularspeed,
-                    )
-                if (
-                    result.detect_mode == detect_mode.select
-                    and result.pre_score is not None
-                ):
-                    if not result.is_updated():
-                        logger.info(f"select result skipped (no update): {result}")
-                        return False
-                self.results.append(result)
-                logger.info(
-                    f"result added! hash:{hash(result)}, len:{len(self.results)}, result:{result}"
+                    return True, None
+            battle = True if result.option and result.option.battle else False
+            if result.pre_lamp is None:
+                result.pre_score, result.pre_bp, result.pre_lamp = self.get_best(
+                    title=result.title,
+                    style=result.play_style,
+                    difficulty=result.difficulty,
+                    battle=battle,
+                    playspeed=result.playspeed,
+                    allscratch=result.option.allscratch,
+                    regularspeed=result.option.regularspeed,
                 )
-                return True
-            else:
-                return False
+            if (
+                result.detect_mode == detect_mode.select
+                and result.pre_score is not None
+            ):
+                if not result.is_updated():
+                    logger.info(f"select result skipped (no update): {result}")
+                    return False, None
+            self.results.append(result)
+            logger.info(
+                f"result added! hash:{hash(result)}, len:{len(self.results)}, result:{result}"
+            )
+            return True, None
 
     @staticmethod
     def _enum_value(value):
@@ -688,6 +909,9 @@ class ResultDatabase:
         return result
 
     def _load_database_rows(self):
+        self.revision += 1
+        self._invalidate_levels()
+        self._history_cache = self.current_history = None
         rows = self.database.get_all_results()
         self.results = [self._row_to_result(row) for row in rows]
         self._persisted_rows = {
@@ -698,12 +922,13 @@ class ResultDatabase:
             for result, row in zip(self.results, rows)
         }
 
+    @perf.timed
     def _query_result_objects(self, **conditions):
         """SQLite検索結果をOneResultへ変換する。"""
-        return [
-            self._row_to_result(row)
-            for row in self.database.query_results(**conditions)
-        ]
+        with self._database_lock:
+            rows = self.database.query_results(**conditions)
+        perf.count("db.rows", len(rows))
+        return [self._row_to_result(row) for row in rows]
 
     def _migrate_v3_pickle(self):
         if self.database.get_metadata("v3_pickle_migrated") == "1":
@@ -747,11 +972,14 @@ class ResultDatabase:
             self._migrate_v3_pickle()
             self._load_database_rows()
 
+    @perf.timed
     def save(self):
         """メモリ上の変更分だけをSQLiteへ反映する。"""
         with self._database_lock:
             try:
                 with self.database.transaction():
+                    best_changed = False
+                    assigned = []
                     current_ids = []
                     next_persisted = {}
                     next_sequence = max(
@@ -765,15 +993,27 @@ class ResultDatabase:
                             next_sequence += 1
                             values["sequence"] = next_sequence
                             row_id = self.database.insert_result(values)
-                            result.id = row_id
+                            assigned.append((result, row_id))
+                            best_changed |= result.detect_mode != detect_mode.play
                         else:
                             values["sequence"] = self._persisted_rows[row_id]["sequence"]
                             if self._persisted_rows[row_id] != values:
                                 self.database.update_result(row_id, values)
+                                old = self._persisted_rows[row_id]
+                                if old["detect_mode"] != detect_mode.play.value or result.detect_mode != detect_mode.play:
+                                    best_changed |= any(old[k] != v for k, v in values.items()
+                                                        if k not in ("image_path", "bpim2", "bpim2_arena_averages_json"))
                         current_ids.append(row_id)
                         next_persisted[row_id] = values
                     deleted_ids = set(self._persisted_rows) - set(current_ids)
                     self.database.delete_results(deleted_ids)
+                for result, row_id in assigned:
+                    result.id = row_id
+                if next_persisted != self._persisted_rows:
+                    if best_changed or any(self._persisted_rows[i]["detect_mode"] != detect_mode.play.value
+                                           for i in deleted_ids):
+                        self._invalidate_levels()
+                    self.revision += 1
                 self._persisted_rows = next_persisted
             except Exception:
                 logger.error(f"SQLite保存失敗:\n{traceback.format_exc()}")
@@ -783,15 +1023,30 @@ class ResultDatabase:
         """現在のDBを閉じ、別アカウントのSQLiteへ切り替える。"""
         with self._database_lock:
             self.save()
-            self.database.close()
-            self.storage_path = Path(storage_path)
-            self.legacy_pickle_path = Path(legacy_pickle_path or "playlog.infdc")
-            self.database = SQLiteDatabase(self.storage_path)
-            self.results = []
-            self._persisted_rows = {}
+            # Load into isolated state so a bad target cannot close the active DB.
+            candidate = copy.copy(self)
+            candidate.storage_path = Path(storage_path)
+            candidate.legacy_pickle_path = Path(legacy_pickle_path or "playlog.infdc")
+            candidate.database = SQLiteDatabase(candidate.storage_path)
+            candidate.results = []
+            candidate._persisted_rows = {}
+            try:
+                candidate.load()
+            except Exception:
+                candidate.database.close()
+                raise
+            previous = self.database
+            self.storage_path = candidate.storage_path
+            self.legacy_pickle_path = candidate.legacy_pickle_path
+            self.database = candidate.database
+            self.results = candidate.results
+            self._persisted_rows = candidate._persisted_rows
+            self.revision += 1
+            self._invalidate_levels()
+            self._history_cache = self.current_history = None
             with self._result_image_cache_lock:
                 self._result_image_cache.clear()
-            self.load()
+            previous.close()
 
     def _result_matches_chart(
         self,
@@ -941,6 +1196,10 @@ class ResultDatabase:
 
         return ret
 
+    def _sum_judge_notes(self, start, end):
+        with self._database_lock:
+            return self.database.sum_judge_notes(start, end)
+
     def get_monthly_notes(self, target: datetime.datetime = None):
         """その月のノーツ数を算出"""
         if target is None:
@@ -950,7 +1209,7 @@ class ResultDatabase:
             end = datetime.datetime(target.year + 1, 1, 1)
         else:
             end = datetime.datetime(target.year, target.month + 1, 1)
-        return self.database.sum_judge_notes(start.timestamp(), end.timestamp())
+        return self._sum_judge_notes(start.timestamp(), end.timestamp())
 
     def get_recent_monthly_notes(
         self, target: datetime.datetime = None, months: int = 3
@@ -976,7 +1235,7 @@ class ResultDatabase:
                 month_end = datetime.datetime(year + 1, 1, 1)
             else:
                 month_end = datetime.datetime(year, month + 1, 1)
-            totals[(year, month)] = self.database.sum_judge_notes(
+            totals[(year, month)] = self._sum_judge_notes(
                 month_start.timestamp(), month_end.timestamp()
             )
 
@@ -995,7 +1254,7 @@ class ResultDatabase:
 
         start = datetime.datetime(target.year, 1, 1)
         end = datetime.datetime(target.year + 1, 1, 1)
-        return self.database.sum_judge_notes(start.timestamp(), end.timestamp())
+        return self._sum_judge_notes(start.timestamp(), end.timestamp())
 
     def get_all_best_results(self) -> Dict[tuple, OneBestData]:
         """全譜面のベストリザルトをOneBestDataとして集計（battle有効/無効を別々に集計）
@@ -1137,15 +1396,16 @@ class ResultDatabase:
 
         return play_counts
 
-    def _get_history_play_counts(
+    def _get_history_play_stats(
         self, results: List[DetailedResult], battle: bool = False
-    ) -> tuple[int, int | None]:
-        """HISTORY_CURSONG用の打鍵カウンタ内／公式CSVプレー回数を返す。"""
+    ) -> dict:
+        """単曲ログと選曲オーバーレイで共用する譜面別のプレー情報を返す。"""
         include_legacy_v2_logs = bool(
             self.config and getattr(self.config, "include_legacy_v2_logs", False)
         )
         counter_count = 0
         official_counts = []
+        last_played_at = 0
         for detail in results:
             result = detail.result
             if result.detect_mode == detect_mode.result or (
@@ -1154,13 +1414,19 @@ class ResultDatabase:
                 and result.timestamp != 0
             ):
                 counter_count += 1
+                last_played_at = max(last_played_at, result.timestamp or 0)
             official_count = getattr(result, "official_play_count", None)
-            if official_count is not None:
+            # DBxは公式CSVのDP譜面と別集計。通常の選曲登録の registered_at は
+            # プレー日時ではなく登録時刻なので、公式CSVの記録に限って参照する。
+            if not battle and official_count is not None:
                 official_counts.append(int(official_count))
+                last_played_at = max(last_played_at, result.registered_at or 0)
 
-        # DBxは公式CSVのDP譜面回数と対象が異なるため比較表示しない。
-        official_count = None if battle or not official_counts else max(official_counts)
-        return counter_count, official_count
+        return {
+            "counter_play_count": counter_count,
+            "official_play_count": max(official_counts, default=None),
+            "last_played_at": self._timestamp_text(last_played_at, "%Y/%m/%d %H:%M"),
+        }
 
     def get_graph_data(self, start_time: int, end_time: int | None = None) -> dict:
         """本日のノーツ数用データを辞書形式で返す"""
@@ -1220,6 +1486,7 @@ class ResultDatabase:
 
         return data
 
+    @perf.timed
     def get_today_updates_data(self, start_time: int, end_time: int | None = None) -> dict:
         """本日のプレー履歴のデータを辞書形式で返す"""
         index_by_id = {
@@ -1259,6 +1526,12 @@ class ResultDatabase:
                 "lv": str(songinfo.level) if hasattr(songinfo, "level") else "",
                 "enable_katate_difficulty_display": bool(
                     self.config and getattr(self.config, "enable_katate_difficulty_display", False)
+                ),
+                "enable_sp11_difficulty_display": bool(
+                    self.config and getattr(self.config, "enable_sp11_difficulty_display", False)
+                ),
+                "enable_sp_level_difficulty_display": bool(
+                    self.config and getattr(self.config, "enable_sp_level_difficulty_display", False)
                 ),
                 "title": r.title,
                 "difficulty": get_chart_name(r.play_style, r.difficulty),
@@ -1308,9 +1581,17 @@ class ResultDatabase:
             "enable_katate_difficulty_display": bool(
                 self.config and getattr(self.config, "enable_katate_difficulty_display", False)
             ),
+            "enable_sp11_difficulty_display": bool(
+                self.config and getattr(self.config, "enable_sp11_difficulty_display", False)
+            ),
+            "enable_sp_level_difficulty_display": bool(
+                self.config and getattr(self.config, "enable_sp_level_difficulty_display", False)
+            ),
             "items": items,
         }
 
+    @perf.timed
+    @_same_storage
     def get_today_stats_data(self, start_time: int, end_time: int | None = None) -> dict:
         """today_stats.html用の統計データを生成"""
         now = datetime.datetime.fromtimestamp(end_time) if end_time else datetime.datetime.now()
@@ -1387,6 +1668,41 @@ class ResultDatabase:
             else:
                 level_dist[lv]["dp"] += 1
 
+        return {
+            "date": now.strftime("%Y. %m. %d"),
+            "playcount": playcount,
+            "score_rate": score_rate_str,
+            "daily_notes": daily_notes,
+            "monthly_notes": self.get_recent_monthly_notes(now, 12),
+            "yearly_notes": {
+                "label": f"{now.year}",
+                "notes": self.get_yearly_notes(now),
+            },
+            "today_level_distribution": level_dist,
+            "level_stats": self._level_stats(),
+        }
+
+    def _invalidate_levels(self):
+        self._best_revision += 1
+        self._level_cache = None
+
+    def _level_key(self):
+        return self.database, getattr(self.song_database, "revision", 0), self._best_revision
+
+    def _level_stats(self):
+        while True:
+            with self._database_lock:
+                key = self._level_key()
+                cache = self._level_cache
+                if cache and cache[0] == key:
+                    return copy.deepcopy(cache[1])
+            stats = self._calculate_levels()
+            with self._database_lock:
+                if key == self._level_key():
+                    self._level_cache = (key, copy.deepcopy(stats))
+                    return stats
+
+    def _calculate_levels(self):
         # --- level_stats: 全レベルのランプ/スコアレート統計 ---
         bests = self.get_all_best_results()
         level_stats = {"sp": {}, "dp": {}}
@@ -1453,20 +1769,9 @@ class ResultDatabase:
                 else:
                     entry["scores"]["B_below"] += 1
 
-        return {
-            "date": now.strftime("%Y. %m. %d"),
-            "playcount": playcount,
-            "score_rate": score_rate_str,
-            "daily_notes": daily_notes,
-            "monthly_notes": self.get_recent_monthly_notes(now, 12),
-            "yearly_notes": {
-                "label": f"{now.year}",
-                "notes": self.get_yearly_notes(now),
-            },
-            "today_level_distribution": level_dist,
-            "level_stats": level_stats,
-        }
+        return level_stats
 
+    @perf.timed
     def get_history_cursong_data(
         self,
         title: str,
@@ -1476,6 +1781,7 @@ class ResultDatabase:
         playspeed: float = None,
         allscratch: bool = False,
         regularspeed: bool = False,
+        *, image_paths=None,
     ) -> dict:
         """指定された曲のプレーログを辞書形式で返す。websocketでの送信用。"""
         chart_id = calc_chart_id(title, style, difficulty, battle=battle)
@@ -1485,9 +1791,7 @@ class ResultDatabase:
         results = self.search(
             title=title, style=style, difficulty=difficulty, battle=battle
         )
-        counter_play_count, official_play_count = self._get_history_play_counts(
-            results, battle=bool(battle)
-        )
+        play_stats = self._get_history_play_stats(results, battle=bool(battle))
         best_score = 0
         best_score_opt = None
         best_score_lane_layout = None
@@ -1574,6 +1878,14 @@ class ResultDatabase:
                     self.config
                     and getattr(self.config, "enable_katate_difficulty_display", False)
                 ),
+                "enable_sp11_difficulty_display": bool(
+                    self.config
+                    and getattr(self.config, "enable_sp11_difficulty_display", False)
+                ),
+                "enable_sp_level_difficulty_display": bool(
+                    self.config
+                    and getattr(self.config, "enable_sp_level_difficulty_display", False)
+                ),
                 "music": title,
                 "difficulty": get_chart_name(style, difficulty, battle=battle),
                 "playspeed": playspeed if playspeed else 1.0,
@@ -1587,8 +1899,7 @@ class ResultDatabase:
                 "best_score": 0,
                 "best_score_opt": "",
                 "battle": bool(battle),
-                "counter_play_count": counter_play_count,
-                "official_play_count": official_play_count,
+                **play_stats,
                 "items": [],
                 **_extract_songinfo_fields(songinfo),
             }
@@ -1623,6 +1934,12 @@ class ResultDatabase:
             "enable_katate_difficulty_display": bool(
                 self.config and getattr(self.config, "enable_katate_difficulty_display", False)
             ),
+            "enable_sp11_difficulty_display": bool(
+                self.config and getattr(self.config, "enable_sp11_difficulty_display", False)
+            ),
+            "enable_sp_level_difficulty_display": bool(
+                self.config and getattr(self.config, "enable_sp_level_difficulty_display", False)
+            ),
             "music": title,
             "difficulty": get_chart_name(style, difficulty, battle=battle),
             "playspeed": playspeed if playspeed else 1.0,
@@ -1639,8 +1956,7 @@ class ResultDatabase:
             "best_score_opt": best_score_opt.__str__() if best_score_opt else "",
             "best_score_lane_layout": best_score_lane_layout,
             "battle": bool(battle),
-            "counter_play_count": counter_play_count,
-            "official_play_count": official_play_count,
+            **play_stats,
         }
 
         if songinfo and hasattr(songinfo, "bpi_ave") and songinfo.bpi_ave:
@@ -1705,6 +2021,10 @@ class ResultDatabase:
                 "opt": r.result.option.__str__() if r.result.option else "",
                 "lane_layout": getattr(r.result, "lane_layout", None),
             }
+            if image_paths is not None:
+                for path in (getattr(r.result, "image_path", None), self._cached_result_image(r.result)):
+                    if path:
+                        image_paths[Path(path)] = Path(path).is_file()
             image_url = self._mobile_result_image_url(r.result)
             if image_url:
                 item["image_url"] = image_url
@@ -1930,6 +2250,12 @@ class ResultDatabase:
             "last_played": best.last_play_date,
             "opt": best.best_score_option,
             "enable_katate_difficulty_display": self._mobile_katate_enabled(),
+            "enable_sp11_difficulty_display": bool(
+                self.config and getattr(self.config, "enable_sp11_difficulty_display", False)
+            ),
+            "enable_sp_level_difficulty_display": bool(
+                self.config and getattr(self.config, "enable_sp_level_difficulty_display", False)
+            ),
             "battle": bool(best.is_battle),
         }
         data.update(_extract_songinfo_fields(best.songinfo))
@@ -1994,6 +2320,12 @@ class ResultDatabase:
             "opt": str(result.option) if result.option else "",
             "dead": bool(result.dead),
             "enable_katate_difficulty_display": self._mobile_katate_enabled(),
+            "enable_sp11_difficulty_display": bool(
+                self.config and getattr(self.config, "enable_sp11_difficulty_display", False)
+            ),
+            "enable_sp_level_difficulty_display": bool(
+                self.config and getattr(self.config, "enable_sp_level_difficulty_display", False)
+            ),
         }
         image_url = self._mobile_result_image_url(result)
         if image_url:
@@ -2080,16 +2412,25 @@ class ResultDatabase:
                 except OSError:
                     logger.warning(f"一時画像の削除失敗: {path}", exc_info=True)
 
-    def cache_result_image(self, result: OneResult, image: Image.Image):
+    def cache_result_image(self, result: OneResult, image: Image.Image, *, reuse=False):
         """加工済み画像を専用一時フォルダに、この起動中だけ保持する。"""
         timestamp = int(result.timestamp)
         path = Path(self._result_image_cache_dir.name) / f"{timestamp}.png"
         with self._result_image_cache_lock:
             if not getattr(self.config, "result_image_cache_enabled", True):
                 return
-            image.save(path, format="PNG", compress_level=1)
+            encoded = None
+            if reuse:
+                buffer = BytesIO()
+                image.save(buffer, format="PNG", compress_level=1)
+                encoded = buffer.getvalue()
+                path.write_bytes(encoded)
+            else:
+                image.save(path, format="PNG", compress_level=1)
+            self._history_cache = None
             self._result_image_cache[timestamp] = path
             self.trim_result_image_cache()
+            return encoded
 
     def _cached_result_image(self, result: OneResult) -> Path | None:
         with self._result_image_cache_lock:
@@ -2509,6 +2850,7 @@ class ResultDatabase:
             "items": self._mobile_result_items(page),
         }
 
+    @_same_storage
     def get_mobile_receipt_data(
         self,
         period: str | None = None,
@@ -2910,7 +3252,7 @@ class ResultDatabase:
             "last_played": data.get("last_played", ""),
             "opt": data.get("best_score_opt", ""),
         }
-        detail = dict(data)
+        detail = copy.deepcopy(data)
         detail["chart_id"] = chart_id
         detail["title"] = title
         if not detail.get("bpi_near_averages") and chart_id:

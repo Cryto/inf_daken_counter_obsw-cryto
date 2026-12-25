@@ -129,10 +129,13 @@ class UIText:
         items = 'Items to display'
         random_lane = 'RANDOM mapping (play screen)'
         song_history = 'Song history (result screen)'
+        rival_images = 'Rival images on results (register in Image Saving)'
         today_results = "Today's play log (song selection)"
         missing_chart = 'Missing REGULAR chart warning (song selection)'
         chart_difficulty = 'Non-official difficulty display (song selection)'
+        chart_play_stats = 'Play count and last played (song selection)'
         daily_stats = "Today's plays, notes, and score rate"
+        daily_stats_clock = 'Show clock (inside stats panel)'
         daily_stats_position = "Today's stats position:"
         daily_stats_period = "Today's stats display timing:"
         period_always = 'Always'
@@ -229,11 +232,35 @@ class UIText:
         other_group = 'Others'
         write_statistics = 'Write statistics'
 
+    class rival_images:
+        title = 'Rival images on results'
+        register = 'Set images for yourself and rivals… ({count} assigned)'
+        save = 'Include images in saved results unless the rival area is cut'
+        broadcast = 'Send images over WebSocket for OBS'
+        hint = ('Import names including your own, then choose an image for each row. '
+                'You can combine SP and DP results. Duplicate names are merged. '
+                'Live capture uses the original frame. For files, use unblurred, uncropped 1920×1080 results.')
+        from_files = 'Add from result files…'
+        from_screen = 'Add from current result'
+        name = 'Name'
+        image = 'Image'
+        choose = 'Choose image…'
+        remove = 'Remove'
+        unassigned = 'Unassigned'
+        file_filter = 'Images (*.png *.jpg *.jpeg *.bmp *.webp)'
+        imported = 'Added {count} new players. Skipped {skipped} unreadable images.'
+        no_panel = 'No rival list found. Check game capture and open the RIVAL tab on the result screen.'
+        invalid_image = 'Could not read the image. Choose another file.'
+
     class difficulty_table:
         """Difficulty table tab"""
         katate_group = 'One-handed Difficulty Table'
         enable_katate_difficulty_display = 'Show one-handed difficulty'
         enable_katate_tweet_grouping = 'Group tweet level summary by one-handed difficulty'
+        sp11_group = 'SP Level 11 Normal/Hard Difficulty Table'
+        enable_sp11_difficulty_display = 'Show SP level 11 normal/hard difficulty'
+        sp_level_group = 'SP Level 9/10 Clear Difficulty Table'
+        enable_sp_level_difficulty_display = 'Show SP level 9/10 clear difficulty'
     
     class data_import:
         """Data import tab"""
