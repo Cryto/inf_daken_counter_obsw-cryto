@@ -77,3 +77,4 @@ jobs:
           if ($code -ne 1) { Write-Host "FAIL: expected exit code 1, got $code"; exit 1 }
           if ((Get-Content "$app/version.txt" -TotalCount 1).Trim() -ne '3.5.0.1') { Write-Host 'FAIL: version changed'; exit 1 }
           Write-Host 'bad digest correctly refused'
+          exit 0  # the refused run's exit code 1 is expected
