@@ -37,8 +37,9 @@ class Config:
         self.enable_auto_update = True
         self.include_prerelease_updates = False
 
-        # ツイート機能関連
+        # ツイート機能・外部サービス
         self.enable_autotweet = False # 終了時の自動ツイート
+        self.open_playbook_on_exit = False
         self.enable_judge = False # 判定部分
         self.enable_folder_updates = True # フォルダごとの更新数表示
         self.enable_plugins = False # plugins/ のプラグインを読み込む(既定オフ)
@@ -89,6 +90,8 @@ class Config:
         self.websocket_data_port = 8767
         # OBSテンプレート配信用HTTPポート
         self.obs_template_port = 8768
+        self.enable_developer_api = False
+        self.developer_api_port = 8769
 
         # スマホ向けHTTPスコア閲覧サーバ
         self.mobile_score_server_enabled = False
@@ -156,6 +159,7 @@ class Config:
                         "include_prerelease_updates", False
                     )
                     self.enable_autotweet = config_data.get("enable_autotweet", False)
+                    self.open_playbook_on_exit = config_data.get("open_playbook_on_exit", False) is True
                     self.enable_judge = config_data.get("enable_judge", True)
                     self.enable_folder_updates = config_data.get("enable_folder_updates", False)
                     self.enable_plugins = bool(config_data.get("enable_plugins", False))
@@ -235,6 +239,11 @@ class Config:
                     # WebSocketポート設定
                     self.websocket_data_port = config_data.get('websocket_data_port', 8767)
                     self.obs_template_port = config_data.get('obs_template_port', 8768)
+                    self.enable_developer_api = config_data.get('enable_developer_api') is True
+                    api_port = config_data.get('developer_api_port')
+                    self.developer_api_port = (
+                        api_port if type(api_port) is int and 1 <= api_port <= 65535 else 8769
+                    )
                     self.mobile_score_server_enabled = config_data.get('mobile_score_server_enabled', False)
                     self.mobile_score_server_host = config_data.get('mobile_score_server_host', '0.0.0.0')
                     self.mobile_score_server_port = config_data.get('mobile_score_server_port', 8787)
@@ -315,6 +324,7 @@ class Config:
             "enable_auto_update": self.enable_auto_update,
             "include_prerelease_updates": self.include_prerelease_updates,
             "enable_autotweet": self.enable_autotweet,
+            "open_playbook_on_exit": self.open_playbook_on_exit,
             "enable_judge": self.enable_judge,
             "enable_folder_updates": self.enable_folder_updates,
             "enable_plugins": self.enable_plugins,
@@ -350,6 +360,8 @@ class Config:
             "image_save_path": self.image_save_path,
             "websocket_data_port": self.websocket_data_port,
             "obs_template_port": self.obs_template_port,
+            "enable_developer_api": self.enable_developer_api,
+            "developer_api_port": self.developer_api_port,
             "mobile_score_server_enabled": self.mobile_score_server_enabled,
             "mobile_score_server_host": self.mobile_score_server_host,
             "mobile_score_server_port": self.mobile_score_server_port,

@@ -13,6 +13,7 @@ from .result import (
 from .logger import get_logger
 from .config import Config
 from .database_sqlite import SQLiteDatabase
+from .network_info import DEFAULT_MOBILE_SCORE_PORT, normalize_mobile_score_port
 
 from src import performance as perf
 
@@ -28,7 +29,8 @@ import base64
 import csv
 import json
 import urllib.parse
-from collections import defaultdict, OrderedDict
+from collections import defaultdict
+from heapq import nsmallest
 from pathlib import Path
 from typing import Dict, List
 import copy
@@ -198,7 +200,7 @@ class ResultDatabase:
         self._mobile_api_lock = threading.RLock()
         # 一時画像のパスはresultsと分離し、playlogには永続化しない。
         self._result_image_cache_dir = tempfile.TemporaryDirectory(prefix="infdc-results-")
-        self._result_image_cache = OrderedDict()
+        self._result_image_cache = {}
         self._result_image_cache_lock = threading.RLock()
         self.app_start_time = int(datetime.datetime.now().timestamp())
 
@@ -271,12 +273,10 @@ class ResultDatabase:
     def _mobile_config_signature(self):
         """モバイルHTTPサーバーの再起動要否判定に使う設定値。"""
         if not self.config:
-            return (False, "0.0.0.0", 8787)
+            return (False, "0.0.0.0", DEFAULT_MOBILE_SCORE_PORT)
         enabled = bool(getattr(self.config, "mobile_score_server_enabled", False))
         host = getattr(self.config, "mobile_score_server_host", "0.0.0.0") or "0.0.0.0"
-        port = _to_int_or_none(getattr(self.config, "mobile_score_server_port", 8787))
-        if port is None:
-            port = 8787
+        port = normalize_mobile_score_port(getattr(self.config, "mobile_score_server_port", None))
         return (enabled, host, port)
 
     def restart_mobile_http_server(self, force: bool = False):
@@ -2411,13 +2411,18 @@ class ResultDatabase:
 
     def trim_result_image_cache(self):
         """無効なら一時画像を全破棄。有効なら0は全件保持、それ以外は上限を適用。"""
-        enabled = bool(getattr(self.config, "result_image_cache_enabled", True))
-        limit = max(0, int(getattr(self.config, "result_image_cache_limit", 0)))
         with self._result_image_cache_lock:
-            while self._result_image_cache and (
-                not enabled or (limit and len(self._result_image_cache) > limit)
-            ):
-                _, path = self._result_image_cache.popitem(last=False)
+            cache = self._result_image_cache
+            if not getattr(self.config, "result_image_cache_enabled", True):
+                expired = list(cache)
+            else:
+                limit = max(0, int(getattr(self.config, "result_image_cache_limit", 0)))
+                if not limit or len(cache) <= limit:
+                    return
+                # BPIM2の応答順にかかわらず、プレー時刻の古いものから除外する。
+                expired = nsmallest(len(cache) - limit, cache)
+            for timestamp in expired:
+                path = cache.pop(timestamp)
                 try:
                     path.unlink(missing_ok=True)
                 except OSError:

@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QThread,QTimer,Qt,Signal
 import traceback
 import datetime
+from dataclasses import dataclass
 from pathlib import Path
 import webbrowser, urllib
 import copy
@@ -44,7 +45,10 @@ except ImportError:
     print("有効にするには: pip install keyboard")
 
 from src.config import Config
-from src.classes import detect_mode, play_style, difficulty, clear_lamp
+from src.classes import average_release, config_modify_rivalarea, detect_mode, play_style, difficulty, clear_lamp, Judge
+from src.developer_api_state import (
+    CAPTURE_CONTINUITY_SECONDS, FRAME_TIMEOUT, RESULT_RESUME_SECONDS, capture_continues,
+)
 from src.funcs import *
 from src.obs_websocket_manager import OBSWebSocketManager
 from src.songinfo import SongDatabase, download_latest_songinfo
@@ -52,7 +56,7 @@ from src.screen_reader import ScreenReader
 from src.result import OneResult, DetailedResult, bpim2_savecache
 from src.result_database import ResultDatabase
 from src.result_stats_writer import ResultStatsWriter
-from src.result_rival_images import RivalImage, match_rival_images, paste_rival_images
+from src.result_rival_images import Placement, RivalImage, match_rival_images, paste_rival_images
 from src.rival_data import RivalManager
 from src.logger import get_logger
 from src import performance as perf
@@ -82,6 +86,8 @@ from src.single_instance import SingleInstanceLock
 from src.theme import apply_application_theme, semantic_text_color
 
 from src.infnotebook_resources import update_and_reload
+
+PLAYBOOK_URL = "https://infinitas-playbook-beta.pages.dev"
 
 try:
     with open('version.txt', 'r') as f:
@@ -334,6 +340,23 @@ class OfficialCsvImportWorker(QThread):
             self.error.emit(str(e))
 
 
+@dataclass(frozen=True)
+class ImageSaveRequest:
+    """描画用の情報と、画像パスを書き戻す元のレコードを分けて保持する。"""
+    filename: str
+    directory: Path
+    row: OneResult | None
+    detail: DetailedResult | None
+    cache_only: bool
+    skip_save: bool
+    write_statistics: bool
+    katate: bool
+    sp11: bool
+    release: average_release | None
+    rival_mode: config_modify_rivalarea
+    placements: tuple[Placement, ...]
+
+
 class MainWindow(MainWindowUI):
     """メインウィンドウクラス - 制御ロジックを担当"""
     songinfo_update_finished = Signal(bool, str)
@@ -382,7 +405,7 @@ class MainWindow(MainWindowUI):
                 lambda row: self.plugin_manager.emit("result_saved", row)
             )
             self.plugin_manager.emit("app_start")
-        self.screen_reader = ScreenReader()
+        self.screen_reader = ScreenReader(warm_result_hash=True)
         self.songinfo_update_finished.connect(self.on_songinfo_update_finished)
         
         # OBS接続マネージャーの初期化
@@ -400,6 +423,7 @@ class MainWindow(MainWindowUI):
         self._closing = False
         self._resource_stop = resource_stop if resource_stop is not None else threading.Event()
         self._shutdown_complete = False
+        self._playbook_open_attempted = False
         self._waiting_for_capture = False
         self._shutdown_pending = {}
         self._shutdown_pool = None
@@ -441,6 +465,7 @@ class MainWindow(MainWindowUI):
         self._last_import = None
         self._select_retry = None
         self._bpim2_requests = {}
+        self._pending_images = {}
         self._bpim2_retries = {}
         '''BPIM2取得中の譜面キー。選曲画面で同じ曲を連打しないためのガード。'''
         self._pending_select_bpim2_args = None
@@ -465,6 +490,10 @@ class MainWindow(MainWindowUI):
         self._pending_saves = {}
         self._play_sequence = 0
         self._finished_play = None
+        self._developer_api_server = None
+        self._developer_api_state = None
+        self._developer_api_restart_pending = False
+        self._configure_developer_api()
         self._retry_action = self.menuBar().addAction("未保存の記録を再試行")
         self._retry_action.setVisible(False)
         self._retry_action.triggered.connect(self._retry_saves)
@@ -502,6 +531,7 @@ class MainWindow(MainWindowUI):
         self.display_timer.timeout.connect(self._update_voice_obs_errors)
         self.display_timer.timeout.connect(self._poll_random_lane_spout_status)
         self.display_timer.timeout.connect(self.update_game_overlay)
+        self._refresh_mobile_score_url()
         self.display_timer.start(500)
 
         # 選曲画面BPI取得はカーソルが一定時間止まってから実行する
@@ -520,6 +550,41 @@ class MainWindow(MainWindowUI):
         self.voice_guidance.announce("startup", "打鍵カウンタを起動しました")
         self.update_voice_warning()
         logger.info("アプリケーション起動完了")
+
+    def _configure_developer_api(self):
+        """Settings apply without blocking the Qt event loop or changing existing servers."""
+        if getattr(self, "_closing", False):
+            return
+        server = self.__dict__.get("_developer_api_server")
+        enabled = getattr(self.config, "enable_developer_api", False) is True
+        port = getattr(self.config, "developer_api_port", 8769)
+        if server is not None:
+            if enabled and port == getattr(self, "_developer_api_port", None) and self._developer_api_state:
+                return
+            self._developer_api_state = None
+            if not server.stop(timeout=0):
+                if enabled and not self._developer_api_restart_pending:
+                    self._developer_api_restart_pending = True
+                    QTimer.singleShot(25, self._retry_developer_api_config)
+                return
+            self._developer_api_server = None
+        if enabled:
+            try:
+                from src.developer_api_state import DeveloperApiState
+                from src.developer_api_transport import DeveloperApiServer
+
+                server = DeveloperApiServer(port)
+                state = DeveloperApiState(server)
+                server.start(state.initial())
+                self._developer_api_server = server
+                self._developer_api_state = state
+                self._developer_api_port = port
+            except Exception:
+                logger.exception("Developer API startup failed")
+
+    def _retry_developer_api_config(self):
+        self._developer_api_restart_pending = False
+        self._configure_developer_api()
 
     def change_html_catalog_port(self, port: int) -> bool:
         """OBSテンプレート配信用HTTPサーバーを指定ポートへ切り替える。"""
@@ -733,24 +798,45 @@ class MainWindow(MainWindowUI):
         if target is None:
             return
 
+        self.__dict__.pop("_result_save_until", None)
+        self.__dict__.pop("_result_capture_sample", None)
+        if self.__dict__.pop("_result_saved_in_init", False):
+            self._set_result_screen_handled(False)
         if self.score_viewer is not None:
             self.score_viewer.close()
             self.score_viewer = None
 
         server = self.result_database.ws_server
         future = server.begin_account_switch() if server else None
+        developer_barrier = None
+        developer_server = self.__dict__.get("_developer_api_server")
+        if self.__dict__.get("_developer_api_state") is not None and developer_server is not None:
+            self._developer_api_state = None
+            try:
+                developer_barrier = developer_server.pause()
+            except Exception:
+                developer_server.stop(timeout=0)
+                logger.exception("Developer API paused by shutdown after account switch error")
         self._switching_account = True
         self.rival_manager.prepare_switch()
         self._bpim2_retries.clear()
         self._bpim2_requests.clear()
+        # アカウント切替・終了前に、元の保存先で待機中の画像を確定する。
+        for finish in list(self.__dict__.get("_pending_images", {}).values()):
+            finish(None)
         self.setEnabled(False)
         self.main_timer.stop()
         self.select_bpim2_timer.stop()
-        self._continue_account_switch(target, future)
+        if developer_barrier is None:
+            self._continue_account_switch(target, future)
+        else:
+            self._continue_account_switch(target, future, developer_barrier)
 
-    def _continue_account_switch(self, target, future):
-        if (future and not future.done()) or not self.rival_manager.shutdown():
-            QTimer.singleShot(25, lambda: self._continue_account_switch(target, future))
+    def _continue_account_switch(self, target, future, developer_barrier=None):
+        if ((future and not future.done())
+                or (developer_barrier and not developer_barrier.done())
+                or not self.rival_manager.shutdown()):
+            QTimer.singleShot(25, lambda: self._continue_account_switch(target, future, developer_barrier))
             return
         db = self.result_database
         old_id = self.config.selected_account_id
@@ -797,6 +883,17 @@ class MainWindow(MainWindowUI):
         except Exception:
             message = "アカウントの表示更新に失敗しました"
             logger.exception(message)
+        if developer_barrier is not None and not self._closing:
+            try:
+                from src.developer_api_state import DeveloperApiState
+
+                developer_barrier.result()
+                developer_server = self._developer_api_server
+                state = DeveloperApiState(developer_server)
+                developer_server.resume(state.initial())
+                self._developer_api_state = state
+            except Exception:
+                logger.exception("Developer API did not resume after account switch")
         ready = db.ws_server.finish_account_switch(initial) if db.ws_server else None
         self._finish_account_switch(ready, message)
 
@@ -837,6 +934,8 @@ class MainWindow(MainWindowUI):
     def update_all_configs(self):
         """全てのクラスに設定を反映"""
         self.config.load_config()  # 最新の設定を読み込み
+        if getattr(self.config, "enable_developer_api", False) is True or self.__dict__.get("_developer_api_server"):
+            self._configure_developer_api()
         apply_application_theme(QApplication.instance(), self.config.theme)
         self.voice_warning_label.setStyleSheet(
             f"color: {semantic_text_color('error')}; font-weight: bold;"
@@ -864,6 +963,7 @@ class MainWindow(MainWindowUI):
         self._update_main_timer_interval()
         if hasattr(self.result_database, "restart_mobile_http_server"):
             self.result_database.restart_mobile_http_server()
+        self._refresh_mobile_score_url()
 
         self.result_database.broadcast_today_updates_data(self.start_time_with_offset)
         self.result_database.broadcast_graph_data(self.start_time_with_offset)
@@ -1014,6 +1114,9 @@ class MainWindow(MainWindowUI):
         ゲーム画面のキャプチャ画像を保存する。リザルト画面なら曲名などをファイル名に入れる。
         """
         try:
+            if self.__dict__.get("_closing") or self.__dict__.get("_switching_account"):
+                return False
+            manual = detailed_result is None
             original_screen = getattr(self.screen_reader.screen, 'original', None)
             if original_screen is None:
                 self.statusBar().showMessage("保存できるゲーム画面がありません", 3000)
@@ -1066,12 +1169,102 @@ class MainWindow(MainWindowUI):
                         "元画像を汎用ファイル名で保存します"
                     )
 
-            # 保存対象となる画像データ
+            config = self.config
+            statistics = bool(result and config.write_statistics)
+            token = None
+            cached = None
+            if statistics and getattr(result, "bpim2", None) is None:
+                query = detailed_result.bpim2_query()
+                if query:
+                    key = self._bpim2_fetch_key(result)
+                    # F6で再認識するとtimestampが変わるため、譜面とスコアでまとめる。
+                    token = (key[:2] + key[3:], None if manual else result.timestamp)
+                    if token in self._pending_images:
+                        return False
+                    cached = detailed_result.cached_bpim2(query)
+
+            # 元画像で先に照合し、該当した位置と不変のPNGだけを保持する。
+            mode = config.modify_rivalarea_mode
+            placements = ()
+            if (result and mode != config_modify_rivalarea.cut
+                    and config.save_rival_images and self.rival_images):
+                try:
+                    placements = tuple(match_rival_images(
+                        original_screen, self.rival_images, detailed_result.result_side))
+                except Exception:
+                    logger.exception("ライバル画像の照合に失敗しました")
+
+            release = (getattr(result, "average_release", None)
+                       or getattr(self, "_pending_average_release", None))
+            wait = token is not None and cached is None
+            if wait:
+                original_screen = original_screen.copy()
+                detailed_result, release = copy.deepcopy((detailed_result, release))
+
+            request = ImageSaveRequest(
+                filename=filename, directory=Path(config.effective_image_save_path),
+                row=result, detail=detailed_result, cache_only=cache_only, skip_save=skip_save,
+                write_statistics=statistics, release=release,
+                katate=statistics and config.enable_katate_difficulty_display,
+                sp11=statistics and config.enable_sp11_difficulty_display,
+                rival_mode=mode, placements=placements,
+            )
+            if wait:
+                return self._wait_for_image_bpi(token, request, original_screen)
+            return self._write_image(request, original_screen, cached)
+        except Exception as e:
+            logger.exception("画像保存エラー")
+            self.statusBar().showMessage(f"画像保存エラー: {e}", 3000)
+            return False
+
+    def _wait_for_image_bpi(self, token, request, original_screen):
+        """同じ譜面・スコアの取得に相乗りし、応答かタイムアウトの先着で保存する。"""
+        manual = token[1] is None
+
+        def finish(answer):
+            nonlocal request, original_screen
+            if self._pending_images.get(token) is not finish:
+                return
+            del self._pending_images[token]
+            # タイマーが残っていても保存済みのキャプチャとPNGは解放する。
+            pending, screen = request, original_screen
+            request = original_screen = None
+            result = pending.detail.result
+            # 通常は切替前に確定する。万一切替済みでも別アカウントには登録しない。
+            account_id, storage = token[0][:2]
+            same_account = (account_id == self.config.selected_account_id
+                            and storage is self.result_database.database)
+            saved = self._write_image(pending, screen, answer, fallback=manual and answer is None,
+                                      same_account=same_account)
+            if saved and same_account and not manual:
+                self.last_saved_song = get_title_with_chart(
+                    result.title, result.play_style, result.difficulty)
+
+        self._pending_images[token] = finish
+        if manual:
+            self.statusBar().showMessage("BPI取得中… 取得後に画像を保存します")
+        QTimer.singleShot(5000, lambda: finish(None))
+        try:
+            chart, score = token[0][:-1], token[0][-1]
+            if not any(key[-1] == score for key in self._bpim2_requests.get(chart, {})):
+                self.fetch_bpim2_async(request.detail)
+        except Exception:
+            logger.exception("画像保存用のBPIM2取得を開始できませんでした")
+            finish(None)
+        return False
+
+    def _write_image(self, request: ImageSaveRequest, original_screen, bpi_detail,
+                     *, fallback=False, same_account=True):
+        """保存要求時のキャプチャを使い、画面遷移後も同じ画像を加工する。"""
+        try:
+            filename = request.filename
+            detailed_result = request.detail
+            result = detailed_result.result if request.row else None
             screen = original_screen
 
             # モザイク処理
-            if is_result_screen and detailed_result and result: # リザルト
-                if self.config.write_statistics:
+            if result: # リザルト
+                if request.write_statistics:
                     try:
                         # 統計情報ウィンドウを追加
                         sp12_clear = None
@@ -1079,7 +1272,7 @@ class MainWindow(MainWindowUI):
                         if detailed_result.songinfo:
                             sp12_clear = detailed_result.songinfo.sp12_clear
                             sp12_hard = detailed_result.songinfo.sp12_hard
-                        bpi_detail = detailed_result.get_bpi_detail(allow_fetch=False)
+                        bpi_detail = bpi_detail or detailed_result.get_bpi_detail(allow_fetch=False)
                         screen = self.result_stats_writer.write_statistics(
                             screen,
                             title=result.title,
@@ -1097,13 +1290,10 @@ class MainWindow(MainWindowUI):
                             sp12_clear=sp12_clear,
                             sp12_hard=sp12_hard,
                             songinfo=detailed_result.songinfo,
-                            enable_katate_difficulty_display=self.config.enable_katate_difficulty_display,
-                            enable_sp11_difficulty_display=self.config.enable_sp11_difficulty_display,
+                            enable_katate_difficulty_display=request.katate,
+                            enable_sp11_difficulty_display=request.sp11,
                             lane_layout=getattr(result, "lane_layout", None),
-                            average_release=(
-                                getattr(result, "average_release", None)
-                                or getattr(self, "_pending_average_release", None)
-                            ),
+                            average_release=request.release,
                         )
                     except Exception:
                         logger.error(
@@ -1111,19 +1301,15 @@ class MainWindow(MainWindowUI):
                             f"統計情報なしで保存します: {traceback.format_exc()}"
                         )
                 try:
-                    if self.config.modify_rivalarea_mode == config_modify_rivalarea.mosaic: # モザイク処理する場合
+                    if request.rival_mode == config_modify_rivalarea.mosaic: # モザイク処理する場合
                         screen = mosaic_rival_area(screen, detailed_result.result_side)
                         screen = mosaic_other_rival_names(screen, detailed_result.result_side)
-                    elif self.config.modify_rivalarea_mode == config_modify_rivalarea.cut: # カットする場合
+                    elif request.rival_mode == config_modify_rivalarea.cut: # カットする場合
                         screen = mosaic_other_rival_names(screen, detailed_result.result_side)
                         screen = cut_rival_area(screen, detailed_result.result_side)
                         filename += f"_cut{detailed_result.result_side.name[1:]}"
-                    if (self.config.modify_rivalarea_mode != config_modify_rivalarea.cut
-                            and self.config.save_rival_images and self.rival_images):
-                        placements = match_rival_images(
-                            original_screen, self.rival_images, detailed_result.result_side
-                        )
-                        screen = paste_rival_images(screen, placements)
+                    if request.placements:
+                        screen = paste_rival_images(screen, request.placements)
                 except Exception:
                     logger.error(
                         f"リザルト画像の加工エラー。"
@@ -1131,38 +1317,38 @@ class MainWindow(MainWindowUI):
                     )
 
             encoded = None
-            if is_result_screen and detailed_result and result:
+            if result and same_account:
                 try:
                     encoded = self.result_database.cache_result_image(
-                        result, screen, reuse=not (cache_only or skip_save)
+                        result, screen, reuse=not (request.cache_only or request.skip_save)
                     )
                 except Exception:
                     # 一時保存に失敗しても、従来のファイル保存は続行する。
                     logger.error(f"リザルト画像の一時保存エラー: {traceback.format_exc()}")
-            if cache_only:
+            if request.cache_only:
                 return False
-            if skip_save:
+            if request.skip_save:
                 self.statusBar().showMessage("伸びていないのでスキップします。", 10000)
                 return False
 
             # 画像を保存
             filename += '.png'
             filename = escape_for_filename(filename)
-            image_save_path = self.config.effective_image_save_path
-            os.makedirs(image_save_path, exist_ok=True)
-            full_path = Path(image_save_path) / filename
+            request.directory.mkdir(parents=True, exist_ok=True)
+            full_path = request.directory / filename
             logger.info(f"autosaved! dst = {full_path}")
             if encoded is None:
                 screen.save(full_path)
             else:
                 full_path.write_bytes(encoded)
-            if is_result_screen and detailed_result and result:
+            if result and same_account:
                 try:
-                    self.result_database.save_image_path(result, str(full_path))
+                    self.result_database.save_image_path(request.row, str(full_path))
                 except Exception:
                     # 画像ファイルは保存済みなので、DB更新失敗と分けて扱う。
                     logger.error(f"保存画像パスのDB更新エラー: {traceback.format_exc()}")
-            self.statusBar().showMessage(f"保存しました -> {filename}", 10000)
+            message = "BPIを取得できなかったため、代替情報で保存しました" if fallback else "保存しました"
+            self.statusBar().showMessage(f"{message} -> {filename}", 10000)
             return True
             
         except Exception as e:
@@ -1217,16 +1403,70 @@ class MainWindow(MainWindowUI):
         if server and server.start_error:
             self.statusBar().showMessage(server.start_error, 30000)
             server.start_error = None
+        api = self.__dict__.get("_developer_api_state")
+        if api and api.transport.start_error:
+            self.statusBar().showMessage(self.ui.feature.developer_api_failed.format(
+                port=self._developer_api_port, reason=api.transport.start_error), 30000)
+            api.transport.start_error = None
+            self._developer_api_state = api = None
         self._recognizing = True
         try:
             perf.finish("timer.interval", self._previous_tick)
             self._previous_tick = perf.start()
             if not self.obs_manager.is_capture_ready():
+                self.__dict__.pop("_result_save_until", None)
+                self.__dict__.pop("_result_capture_sample", None)
+                if api:
+                    api.frame(False)
                 return
 
-            self.obs_manager.screenshot()
+            track_result = (self.current_mode == detect_mode.result
+                            or self.__dict__.get("_result_save_until") is not None)
+            track_spout = (api or track_result) and self.obs_manager.is_spout_capture()
+            # Synchronous captures have no producer timestamp. Use the start
+            # of the read so capture/decoding work cannot renew an old image.
+            sample_at = time.monotonic() if track_result and not track_spout else None
+            if track_spout:
+                self.obs_manager.screenshot(track_sample=True)
+                sample = self.obs_manager.capture_sample
+            else:
+                self.obs_manager.screenshot()
+                sample = None
             if self.obs_manager.screen is None:
+                self.__dict__.pop("_result_save_until", None)
+                self.__dict__.pop("_result_capture_sample", None)
+                if api:
+                    api.frame(False)
                 return
+
+            capture_now = None
+            if track_result or track_spout:
+                capture_now = time.monotonic()
+                if track_spout:
+                    # completed_ns uses perf_counter_ns. Project its age onto
+                    # the monotonic clock before OCR can add any delay.
+                    age = max(0, time.perf_counter_ns() - self.obs_manager.capture_sample_completed_ns)
+                    sample_at = capture_now - age / 1_000_000_000
+
+            result_capture_continues = False
+            if track_result:
+                previous = self.__dict__.get("_result_capture_sample")
+                reused = sample is not None and previous is not None and previous[0] == sample
+                if reused:
+                    sample_at = previous[1]
+                result_capture_continues = previous is not None and capture_continues(
+                    previous[1], sample_at, capture_now)
+                if not result_capture_continues or (
+                    reused and self.current_mode == detect_mode.init and capture_now >= sample_at + FRAME_TIMEOUT
+                ):
+                    self.__dict__.pop("_result_save_until", None)
+                if capture_now < sample_at + CAPTURE_CONTINUITY_SECONDS:
+                    self._result_capture_sample = (sample, sample_at)
+                else:
+                    self.__dict__.pop("_result_capture_sample", None)
+
+            if api:
+                self._developer_api_fresh = api.frame(True, sample, sampled_at=sample_at, now=capture_now)
 
             self.screen_reader.update_screen(self.obs_manager.screen)
 
@@ -1237,7 +1477,13 @@ class MainWindow(MainWindowUI):
 
             # モードが変わった場合のイベント処理
             if new_mode != self.current_mode:
-                self.on_mode_changed(self.current_mode, new_mode)
+                if self.current_mode == detect_mode.result and new_mode == detect_mode.init:
+                    self.on_mode_changed(self.current_mode, new_mode, result_capture_continues=result_capture_continues)
+                else:
+                    self.on_mode_changed(self.current_mode, new_mode)
+            elif api and (new_mode in (detect_mode.play, detect_mode.result) or api.mode != new_mode.name):
+                api.transition(new_mode.name, getattr(self.last_play_mode, "name", None), self._play_sequence,
+                               result_handled=new_mode == detect_mode.result and self._result_screen_handled)
 
             # 各モードでの処理
             if self.current_mode == detect_mode.select:
@@ -1245,7 +1491,9 @@ class MainWindow(MainWindowUI):
             elif self.current_mode == detect_mode.play:
                 self.process_play_mode()
             elif self.current_mode == detect_mode.result:
-                self.process_result_mode()
+                # A cached Spout image after a capture outage is not a current result.
+                if not track_spout or capture_now < sample_at + CAPTURE_CONTINUITY_SECONDS:
+                    self.process_result_mode()
             elif self.current_mode == detect_mode.option:
                 self.process_option_mode()
 
@@ -1310,7 +1558,7 @@ class MainWindow(MainWindowUI):
         self._save_runtime_state()
         logger.info(f"result screen save guard: {'locked' if handled else 'unlocked'}")
     
-    def on_mode_changed(self, old_mode: detect_mode, new_mode: detect_mode):
+    def on_mode_changed(self, old_mode: detect_mode, new_mode: detect_mode, *, result_capture_continues=False):
         """モード変更時の処理"""
         # logger.info(f"モード変更: {old_mode.name} -> {new_mode.name}")
         if new_mode != detect_mode.select:
@@ -1318,6 +1566,40 @@ class MainWindow(MainWindowUI):
             self._last_import = None
             self.schedule_select_bpim2_fetch(None, None, None)
         
+        # Use one monotonic timestamp for each result/init edge, including
+        # the deadline evaluated by both the save guard and the developer API.
+        result_transition_at = None
+        resume_pending_result = False
+        if old_mode == detect_mode.result and new_mode == detect_mode.init:
+            result_transition_at = time.monotonic()
+            if result_capture_continues and any(
+                detail is not None and row.timestamp == self.result_timestamp
+                for row, detail in self._pending_saves.values()
+            ):
+                self._result_save_until = result_transition_at + RESULT_RESUME_SECONDS
+            else:
+                self.__dict__.pop("_result_save_until", None)
+                self.__dict__.pop("_result_capture_sample", None)
+        elif old_mode == detect_mode.init and new_mode == detect_mode.result:
+            result_transition_at = time.monotonic()
+            pending_until = self.__dict__.pop("_result_save_until", None)
+            resume_pending_result = pending_until is not None and result_transition_at <= pending_until
+            if self.__dict__.pop("_result_saved_in_init", False) and not resume_pending_result:
+                # A retry saved the old result. Do not suppress a possibly
+                # different screen merely because the old row was saved.
+                self._set_result_screen_handled(False)
+        elif new_mode != detect_mode.init:
+            self.__dict__.pop("_result_save_until", None)
+            self.__dict__.pop("_result_capture_sample", None)
+            self.__dict__.pop("_result_saved_in_init", None)
+
+        api = self.__dict__.get("_developer_api_state")
+        if api:
+            api.transition(new_mode.name, getattr(self.last_play_mode, "name", None),
+                           self._play_sequence + (new_mode == detect_mode.play),
+                           result_handled=new_mode == detect_mode.result and self._result_screen_handled,
+                           result_transition_at=result_transition_at)
+
         # OBS制御トリガーの実行
         trigger_map = {
             (detect_mode.init, detect_mode.select): "select_start",
@@ -1384,7 +1666,10 @@ class MainWindow(MainWindowUI):
 
         if trigger == 'result_start': # リザルト画面の先頭で実行
             self.result_pre = None # 1つ前の認識結果
-            self.result_timestamp = int(datetime.datetime.now().timestamp())
+            # Preserve the original timestamp so the save guard still
+            # matches within the deadline set on entering init.
+            if not resume_pending_result:
+                self.result_timestamp = int(datetime.datetime.now().timestamp())
 
         # Enable the Spout callback before synchronous OBS scene operations.
         self.current_mode = new_mode
@@ -1396,14 +1681,11 @@ class MainWindow(MainWindowUI):
         """指定されたトリガーのOBS制御を実行"""
         # logger.debug(f"OBSトリガー実行: {trigger}")
         try:
-            # OBS制御ウィンドウが作成されていなくても設定は実行できるよう、
-            # 直接設定データを読み込んで実行
-            from src.obs_control import OBSControlData
-            
-            control_data = OBSControlData()
-            control_data.set_config(self.config)
-            settings = control_data.get_settings_by_trigger(trigger)
-            
+            settings = [
+                setting for setting in self.config.obs_control_settings
+                if setting.get("timing") == trigger
+            ]
+
             if not settings:
                 # logger.debug(f"制御設定がないのでスキップ")
                 return  # 該当する設定がない場合は何もしない
@@ -1462,11 +1744,16 @@ class MainWindow(MainWindowUI):
         """選曲画面での処理"""
         detailed_result = self.screen_reader.read_music_select_screen()
         result = getattr(detailed_result, "result", None)
+        api = self.__dict__.get("_developer_api_state")
         if not result or not result.title or result.play_style is None or result.difficulty is None:
+            if api:
+                api.select()
             self._select_overlay_data = {}
             self.schedule_select_bpim2_fetch(None, None, None)
             return False
         if not getattr(detailed_result, 'music_select_difficulty_confirmed', False):
+            if api:
+                api.select()
             self._select_overlay_data = {}
         else:
             song = detailed_result.songinfo or self.result_database.song_database.search(
@@ -1474,6 +1761,8 @@ class MainWindow(MainWindowUI):
                 play_style=result.play_style,
                 difficulty=result.difficulty,
             )
+            if api and self._developer_api_fresh:
+                api.select(result, song)
             level = getattr(song, 'level', None)
             katate_band = None
             if song and level in (11, 12):
@@ -1668,11 +1957,14 @@ class MainWindow(MainWindowUI):
         requests = self._bpim2_requests.pop(chart, {})
         if self._closing or key != self._bpim2_fetch_key(result):
             return
+        for (image_key, _), finish in list(self.__dict__.get("_pending_images", {}).items()):
+            if image_key == chart + (key[-1],):
+                finish(bpi_detail)
         # BPIM2 answers depend on score. Serialize different scores on this chart.
         for other, snapshot in requests.items():
             if other[-1] != key[-1]:
                 self.fetch_bpim2_async(snapshot)
-            elif bpi_detail and bpi_detail.value is not None:
+            elif other[2] is not None and bpi_detail and bpi_detail.value is not None:
                 self._store_bpim2(snapshot.result, bpi_detail, other)
 
     def _store_bpim2(self, result, bpi_detail, key, attempt=0):
@@ -1886,12 +2178,22 @@ class MainWindow(MainWindowUI):
             if live != getattr(self, '_last_live_judge', None):
                 self._last_live_judge = live
                 self.result_database.broadcast_live_judge_data(tmp, playing=True)
+        api = self.__dict__.get("_developer_api_state")
+        if api and self._developer_api_fresh:
+            api.judge(tmp)
+        # TODO 多分websocketなのでプレイ中に都度送信しても負荷が低い
+        # self.result_database.broadcast_graph_data(self.start_time_with_offset)
     
     @perf.timed
     def process_result_mode(self):
         """リザルト画面での処理"""
         try:
-            if self._result_screen_handled or any(
+            if self._result_screen_handled:
+                api = self.__dict__.get("_developer_api_state")
+                if api:
+                    api.result_already_handled()
+                return False
+            if any(
                 detail is not None and row.timestamp == self.result_timestamp
                 for row, detail in self._pending_saves.values()
             ):
@@ -1921,6 +2223,9 @@ class MainWindow(MainWindowUI):
                         elif self.current_option is not None and self.current_option.option_gauge is not None:
                             # ゲージを検出できていた場合、そのゲージにする
                             result.lamp = self.current_option.option_gauge.convert()
+                    api = self.__dict__.get("_developer_api_state")
+                    if api:
+                        api.track_result(result)
                     self._persist_record(result, detailed_result)
                 self.result_pre = result
         except Exception:
@@ -1947,15 +2252,23 @@ class MainWindow(MainWindowUI):
                 QTimer.singleShot(1000 << attempt, retry)
             return
 
+        api = self.__dict__.get("_developer_api_state")
+        if api and detail is not None:
+            api.result_status(result, detail, status)
         retried = self._pending_saves.pop(key, None)
         if retried and not self._pending_saves and status != "rejected":
             self.statusBar().showMessage("未保存の記録を保存しました", 5000)
         self._retry_action.setVisible(bool(self._pending_saves))
         if status == "rejected":
             return
-        current = (detail is not None and self.current_mode == detect_mode.result
-                   and result.timestamp == self.result_timestamp)
+        same_result = detail is not None and result.timestamp == self.result_timestamp
+        current = same_result and self.current_mode == detect_mode.result
+        pending_until = self.__dict__.get("_result_save_until")
         if current:
+            self._set_result_screen_handled(True)
+        elif (same_result and self.current_mode == detect_mode.init and pending_until is not None
+              and time.monotonic() <= pending_until):
+            self._result_saved_in_init = True
             self._set_result_screen_handled(True)
         if status != "saved":
             return
@@ -2053,9 +2366,17 @@ class MainWindow(MainWindowUI):
                 event.ignore()
                 return
         self._closing = True
+        developer_server = self.__dict__.get("_developer_api_server")
+        if developer_server is not None:
+            self._developer_api_state = None
+            developer_server.stop(timeout=0)
+        self._mobile_score_discovery.close()
         self.rival_manager.shutdown()
         self._bpim2_retries.clear()
         self._bpim2_requests.clear()
+        # アカウント切替・終了前に、元の保存先で待機中の画像を確定する。
+        for finish in list(self.__dict__.get("_pending_images", {}).values()):
+            finish(None)
         self._resource_stop.set()
         event.ignore()
         self.setEnabled(False)
@@ -2082,11 +2403,18 @@ class MainWindow(MainWindowUI):
             except Exception:
                 logger.exception("終了時の%sに失敗", name)
 
+        def open_playbook():
+            if not webbrowser.open(PLAYBOOK_URL):
+                logger.warning("既定のブラウザでPLAYBOOKを開けませんでした")
+
         optional("OBS終了トリガー", self.execute_obs_triggers, "app_end")
         optional("ホットキー解除", self.remove_global_hotkeys)
         optional("ウィンドウ位置保存", self.save_window_geometry)
         if self.config.enable_autotweet:
             optional("ツイート", self.tweet)
+        if self.config.open_playbook_on_exit and not self._playbook_open_attempted:
+            self._playbook_open_attempted = True
+            optional("PLAYBOOK起動", open_playbook)
         if self.score_viewer is not None:
             optional("スコアビューワ終了", self.score_viewer.close)
 
@@ -2126,6 +2454,10 @@ class MainWindow(MainWindowUI):
             "プラグイン": background(self.plugin_manager.shutdown),
             "CSV・配信停止": background(db.shutdown_servers, export),
         }
+        developer_server = self.__dict__.get("_developer_api_server")
+        if developer_server is not None:
+            self._developer_api_state = None
+            self._shutdown_pending["Developer API"] = lambda: developer_server.stop(timeout=0)
         if bpim2_savecache is not None:
             self._shutdown_pending["BPIM2"] = background(
                 lambda: optional("BPIM2キャッシュ保存", bpim2_savecache))
