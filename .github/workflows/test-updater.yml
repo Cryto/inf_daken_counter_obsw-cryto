@@ -1,0 +1,79 @@
+name: Test updater script
+
+# Runs update_daken.ps1 on a Windows runner against a fake app folder and a local zip:
+# it must close the running "app", install the new files, keep user files and restart.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'update_daken.ps1'
+      - '.github/workflows/test-updater.yml'
+
+jobs:
+  updater:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse check
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\update_daken.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { Write-Host $_.Message }; exit 1 }
+          Write-Host 'update_daken.ps1 parses'
+      - name: Install into a fake app folder
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'updtest'
+          $app = Join-Path $root 'app'
+          $pkg = Join-Path $root 'pkg/inf_daken_counter'
+          New-Item -ItemType Directory -Force "$app/lib", "$pkg/lib", "$pkg/plugins" | Out-Null
+          # a tiny real exe stands in for notes_counter.exe (both old and new)
+          Copy-Item "$env:WINDIR\System32\whoami.exe" "$app/notes_counter.exe"
+          Copy-Item "$env:WINDIR\System32\whoami.exe" "$pkg/notes_counter.exe"
+          Set-Content "$app/version.txt" '3.5.0.1'
+          Set-Content "$pkg/version.txt" '3.10.2.1'
+          Set-Content "$app/lib/old.dll" 'old'
+          Set-Content "$pkg/lib/new.dll" 'new'
+          Set-Content "$pkg/plugins/p.py" 'new plugin'
+          Set-Content "$app/config.json" 'user settings'
+          Set-Content "$app/daken_counter.db" 'user history'
+          Compress-Archive -Path "$root/pkg/inf_daken_counter" -DestinationPath "$root/release.zip"
+          $hash = (Get-FileHash -Algorithm SHA256 "$root/release.zip").Hash
+          $url = ([System.Uri]"$root/release.zip").AbsoluteUri
+          # a long-running process stands in for the running daken app
+          $fake = Start-Process ping -ArgumentList '-n','300','127.0.0.1' -PassThru -WindowStyle Hidden
+          Write-Host "fake app pid $($fake.Id)"
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & pwsh -NoProfile -File update_daken.ps1 -AppDir $app -Exe notes_counter.exe -ProcessId $fake.Id -Url $url -Tag 'v.3.10.2.1' -Digest "sha256:$hash"
+          Write-Host "updater exit code $LASTEXITCODE after $([int]$sw.Elapsed.TotalSeconds) s"
+          Get-Content "$app/update_install.log"
+          $fail = @()
+          if ($LASTEXITCODE -ne 0) { $fail += 'updater exit code' }
+          if (-not $fake.HasExited) { $fail += 'the running app was not closed' }
+          if ((Get-Content "$app/version.txt" -TotalCount 1).Trim() -ne '3.10.2.1') { $fail += 'version.txt not updated' }
+          if (-not (Test-Path "$app/lib/new.dll")) { $fail += 'new file missing' }
+          if (-not (Test-Path "$app/plugins/p.py")) { $fail += 'new folder missing' }
+          if ((Get-Content "$app/config.json" -Raw).Trim() -ne 'user settings') { $fail += 'config.json changed' }
+          if ((Get-Content "$app/daken_counter.db" -Raw).Trim() -ne 'user history') { $fail += 'database changed' }
+          if (Test-Path "$app/tmp") { $fail += 'tmp not cleaned' }
+          if ($fail) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
+          Write-Host 'updater test passed'
+      - name: A wrong SHA-256 must install nothing
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'updtest2'
+          $app = Join-Path $root 'app'
+          New-Item -ItemType Directory -Force "$app" | Out-Null
+          Copy-Item "$env:WINDIR\System32\whoami.exe" "$app/notes_counter.exe"
+          Set-Content "$app/version.txt" '3.5.0.1'
+          Set-Content "$root/x.txt" 'not a release'
+          Compress-Archive -Path "$root/x.txt" -DestinationPath "$root/release.zip"
+          $url = ([System.Uri]"$root/release.zip").AbsoluteUri
+          # Read-Host would wait for a key in the failure path: feed it one.
+          '' | & pwsh -NoProfile -File update_daken.ps1 -AppDir $app -Exe notes_counter.exe -ProcessId 999999 -Url $url -Tag 'v.3.10.2.1' -Digest ('sha256:' + ('0' * 64))
+          $code = $LASTEXITCODE
+          Get-Content "$app/update_install.log"
+          if ($code -ne 1) { Write-Host "FAIL: expected exit code 1, got $code"; exit 1 }
+          if ((Get-Content "$app/version.txt" -TotalCount 1).Trim() -ne '3.5.0.1') { Write-Host 'FAIL: version changed'; exit 1 }
+          Write-Host 'bad digest correctly refused'
