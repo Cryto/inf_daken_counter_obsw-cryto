@@ -6,7 +6,7 @@
 
 | タブ | 主な設定 |
 | --- | --- |
-| [基本設定](#basic) | ゲーム画面の取得方法、自己ベスト登録、最前面表示 |
+| [基本設定](#basic) | ゲーム画面の取得方法、自己ベスト登録、最前面表示、開発者向けAPI |
 | [追加設定](#additional) | 成果の投稿、データ表示、スマホ連携、一時画像 |
 | [RANDOMレーン認識](#random-lane) | SPの配置認識、テンプレート、検出帯 |
 | [音声案内](#voice-guidance) | VOICEVOXによる起動・終了・配置・自己ベスト更新・エラーの案内 |
@@ -58,6 +58,15 @@ OFFの場合も「ヘルプ」→「最新版に更新」から手動で確認�
 「プレリリース版も更新対象にする」は初期状態でOFFです。ONにすると、開発中のバージョンが正式版より新しい場合はプレリリース版も更新候補になります。不安定な場合があるため、通常はOFFを推奨します。ドラフトは設定にかかわらず対象外です。
 新しい更新候補がある場合は、更新の確認画面にReleaseページへのリンクと、スクロール可能なリリースノートを表示します。
 
+### 開発者向けAPI {#developer-api}
+
+| 項目 | 初期値・動作 |
+|---|---|
+| ローカルAPIを有効にする | OFF。ONにすると、同じPC上の読み取り専用クライアントが接続できます。 |
+| APIポート: | `8769`。APIをONにすると変更できます。受信側にも同じ番号を指定してください。 |
+
+「OK」で保存すると反映されます。無効化やポート変更時は接続が切れます。接続方法は[開発者向けローカルAPI v1](developer-api.md)を参照してください。従来のOBS表示用WebSocketとは別の設定です。
+
 ## 追加設定タブ {#additional}
 
 ![追加設定タブの初期表示](images/settings-additional-ja.png)
@@ -68,6 +77,16 @@ OFFの場合も「ヘルプ」→「最新版に更新」から手動で確認�
 初期値はOFFです。投稿画面は「ツール」→「成果をツイート」からも開けます。
 「判定部分を含める」「フォルダごとの更新数を表示」で、投稿文へ含める集計を選びます。
 初期値は判定部分がOFF、フォルダごとの更新数がONです。
+
+### 外部サービス
+
+「基本設定」→「追加設定」→「外部サービス」で「終了時にPLAYBOOKを開く」をONにすると、アプリ終了時に既定のブラウザで[PLAYBOOK](https://infinitas-playbook-beta.pages.dev)を開きます。初期値はOFFで、全アカウント共通です。
+
+自動ツイートとは個別に設定できます。両方をONにすると、投稿画面、PLAYBOOKの順に開きます。PLAYBOOKのURLにアカウント情報やスコアは含まれません。
+
+**English** — In **Configure → Additional Settings → External Services**, enable **Open PLAYBOOK on exit** to open PLAYBOOK in your default browser when you exit the app. The setting is off by default and applies to all accounts. You can set it independently of auto-tweet. If both are enabled, the tweet window opens first.
+
+![Additional Settings in English](images/settings-additional-en.png)
 
 ### データ表示設定
 
