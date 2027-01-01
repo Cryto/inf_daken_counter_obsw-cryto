@@ -97,7 +97,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # fail if the zip lacks the files the updater expects
-          unzip -l inf_daken_counter.zip > zip_list.txt
+          # (the Windows runner has no unzip, so list the entries with PowerShell)
+          powershell -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::OpenRead((Resolve-Path 'inf_daken_counter.zip')).Entries | ForEach-Object { \$_.FullName }" > zip_list.txt
           grep -Eq "inf_daken_counter[/\\]notes_counter.exe" zip_list.txt
           if [ "${{ github.event_name }}" = "release" ]; then
             gh release upload "$RELEASE_TAG" inf_daken_counter.zip --clobber
