@@ -63,6 +63,10 @@ if os.path.exists("recognition_images"):
 if os.path.exists("template/mobile_score_viewer.html"):
     include_files.append(("template/mobile_score_viewer.html", "template/mobile_score_viewer.html"))
 
+# プラグイン(任意機能。Tool > Plugins で有効にした時だけ読み込まれる)
+if os.path.exists("plugins"):
+    include_files.append(("plugins/", "plugins/"))
+
 # アイコンファイル
 if os.path.exists('src/icon.ico'):
     include_files.append(('src/icon.ico', 'src/icon.ico'))
@@ -137,6 +141,8 @@ build_exe_options = {
         "src.performance",
         "src.mobile_http_server",
         "src.game_overlay",
+        "src.plugins",
+        "src.plugin_dialog",
         "src.webengine_runtime",
         # ctypes関連（Windows APIアクセスに必要）
         "ctypes",

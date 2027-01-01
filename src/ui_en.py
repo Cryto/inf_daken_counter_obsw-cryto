@@ -30,6 +30,7 @@ class UIText:
         score_viewer = '&Score Viewer'
         manage_accounts = '&Register / Edit Accounts...'
         write_bpi_csv = 'Generate csv for BPI Manager(coming soon)(&B)...'
+        plugins = '&Plugins...'
         
         # Language menu
         japanese = '日本語'
@@ -448,6 +449,27 @@ class UIText:
         invalid_chart_message = 'Enter a chart such as SPA, SPH, DPA, or DPL.'
         registered = 'Registered from song selection screen. -> {result}'
         not_registered = 'No score update to register.'
+
+    class plugins:
+        title = 'Plugins'
+        description = ('Plugins are Python files in the "plugins" folder next to the app. '
+                       'They run with the same permissions as this app, so only enable '
+                       'plugins you trust.')
+        enable = 'Enable plugins (off by default)'
+        list_label = 'Plugins found:'
+        none_found = 'No plugins found.'
+        name = 'Plugin'
+        file = 'File'
+        status = 'Status'
+        status_off = 'Off'
+        status_loaded = 'Loaded'
+        status_error = 'Failed: {error}'
+        status_not_loaded = 'Loads on next start'
+        open_folder = 'Open plugins folder'
+        restart_required = 'Restart the application to apply the plugin settings.'
+        saved = 'Plugin settings saved.'
+        action_running = 'Running...'
+        action_failed = 'Failed: {error}'
 
     class official_csv_import:
         title = 'Import Official CSV'

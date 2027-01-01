@@ -245,6 +245,10 @@ class MainWindowUI(QMainWindow):
         bpi_action = QAction(self.ui.menu.write_bpi_csv, self)
         bpi_action.triggered.connect(self.write_bpi_csv)
         tool_menu.addAction(bpi_action)
+        tool_menu.addSeparator()
+        plugins_action = QAction(self.ui.menu.plugins, self)
+        plugins_action.triggered.connect(self.open_plugin_dialog)
+        tool_menu.addAction(plugins_action)
 
         # アカウントメニュー
         self.account_menu = menubar.addMenu(self.ui.menu.account)
@@ -573,6 +577,10 @@ class MainWindowUI(QMainWindow):
     
     def write_bpi_csv(self):
         '''BPIM用csvの作成 (サブクラスで実装)'''
+        raise NotImplementedError
+
+    def open_plugin_dialog(self):
+        """プラグイン設定ダイアログを開く(サブクラスで実装)"""
         raise NotImplementedError
 
     def manage_accounts(self):

@@ -61,6 +61,8 @@ logger = get_logger('notes_counter')
 
 from src.config_dialog import ConfigDialog
 from src.account_dialog import AccountManagerDialog
+from src.plugin_dialog import PluginDialog
+from src.plugins import PluginManager
 from src.obs_dialog import OBSControlDialog
 from src.main_window import MainWindowUI
 from src.storage import StorageAccessor
@@ -367,6 +369,19 @@ class MainWindow(MainWindowUI):
         self.result_database.rival_manager = self.rival_manager
         self.rival_images = RivalImage.load_all(self.config.selected_account)
         self._broadcast_rival_images = []
+
+        # プラグイン(任意機能。既定ではオフで、Tool > Plugins で有効にする)
+        self.plugin_manager = PluginManager(
+            application_root() / "plugins",
+            app_version=SWVER,
+            database_path=lambda: self.config.account_database_path(),
+        )
+        if self.config.enable_plugins:
+            self.plugin_manager.load_all(self.config.disabled_plugins)
+            self.result_database.on_results_saved = (
+                lambda row: self.plugin_manager.emit("result_saved", row)
+            )
+            self.plugin_manager.emit("app_start")
         self.screen_reader = ScreenReader()
         self.songinfo_update_finished.connect(self.on_songinfo_update_finished)
         
@@ -686,6 +701,11 @@ class MainWindow(MainWindowUI):
                 self.rival_manager.start_fetch(self.config.rivals)
             logger.info("設定を更新しました")
             self.statusBar().showMessage("設定を更新しました", 3000)
+
+    def open_plugin_dialog(self):
+        """プラグイン設定ダイアログを開く"""
+        dialog = PluginDialog(self.config, self.plugin_manager, self.ui, self)
+        dialog.exec()
 
     def manage_accounts(self):
         """アカウントの登録・編集画面を開く。"""
@@ -2102,6 +2122,8 @@ class MainWindow(MainWindowUI):
             "オーバーレイ": self.game_overlay.close,
             "OBS": lambda: self.obs_manager.disconnect(timeout=0),
             "カタログ": background(self.html_catalog_server.stop),
+            # プラグインにapp_exitを通知して停止(最大5秒待つのでUIスレッドでは行わない)
+            "プラグイン": background(self.plugin_manager.shutdown),
             "CSV・配信停止": background(db.shutdown_servers, export),
         }
         if bpim2_savecache is not None:
