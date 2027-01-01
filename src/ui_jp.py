@@ -29,6 +29,7 @@ class UIText:
         tweet = '成果をツイート(&T)...'
         score_viewer = 'スコアビューワ起動(&S)'
         write_bpi_csv = 'BPI Manager用csvを書き出す(開発中)(&B)...'
+        plugins = 'プラグイン(&P)...'
         manage_accounts = 'アカウント登録・編集(&M)...'
         
         # 言語メニュー
@@ -449,6 +450,26 @@ class UIText:
         invalid_chart_message = '難易度は SPA, SPH, DPA, DPL などの形式で入力してください。'
         registered = '選曲画面から手動登録しました。 -> {result}'
         not_registered = '登録対象の更新がありませんでした。'
+
+    class plugins:
+        title = 'プラグイン'
+        description = ('プラグインはアプリと同じフォルダの「plugins」フォルダにあるPythonファイルです。'
+                       'このアプリと同じ権限で実行されるため、信頼できるものだけを有効にしてください。')
+        enable = 'プラグインを有効にする(既定はオフ)'
+        list_label = '見つかったプラグイン:'
+        none_found = 'プラグインが見つかりません。'
+        name = 'プラグイン'
+        file = 'ファイル'
+        status = '状態'
+        status_off = 'オフ'
+        status_loaded = '読み込み済み'
+        status_error = '読み込み失敗: {error}'
+        status_not_loaded = '次回起動時に読み込み'
+        open_folder = 'pluginsフォルダを開く'
+        restart_required = 'プラグイン設定を反映するにはアプリを再起動してください。'
+        saved = 'プラグイン設定を保存しました。'
+        action_running = '実行中...'
+        action_failed = '失敗: {error}'
 
     class official_csv_import:
         title = '公式CSVをインポート'

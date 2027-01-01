@@ -53,3 +53,6 @@ to_bin
 
 # per-user player card data written by the catalog window
 template/cryto/player_info.json
+plugins/rg_score_tracker.json
+plugins/rg_score_tracker.state.json
+plugins/rg_score_tracker.unmatched.txt

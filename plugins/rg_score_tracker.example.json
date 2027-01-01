@@ -1,0 +1,6 @@
+{
+  "supabase_url": "https://YOUR-PROJECT.supabase.co",
+  "anon_key": "YOUR-ANON-KEY",
+  "email": "the login you use on your rg-score-tracker site",
+  "password": "that account's password"
+}

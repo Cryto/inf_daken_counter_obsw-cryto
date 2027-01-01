@@ -184,6 +184,8 @@ class ResultDatabase:
         self._level_cache = None
         self.current_history = None
         self._history_cache = None
+        self.on_results_saved = None
+        """新規リザルトを保存した後に1行ずつ呼ばれるコールバック(プラグイン用)。DB行のdictを受け取る。"""
 
         # WebSocketサーバー関連の初期化
         self.config = config
@@ -986,6 +988,7 @@ class ResultDatabase:
                         (values["sequence"] for values in self._persisted_rows.values()),
                         default=0,
                     )
+                    new_rows = []
                     for result in self.results:
                         values = self._result_to_row(result)
                         row_id = getattr(result, "id", None)
@@ -995,6 +998,7 @@ class ResultDatabase:
                             row_id = self.database.insert_result(values)
                             assigned.append((result, row_id))
                             best_changed |= result.detect_mode != detect_mode.play
+                            new_rows.append({**values, "id": row_id})
                         else:
                             values["sequence"] = self._persisted_rows[row_id]["sequence"]
                             if self._persisted_rows[row_id] != values:
@@ -1018,6 +1022,13 @@ class ResultDatabase:
             except Exception:
                 logger.error(f"SQLite保存失敗:\n{traceback.format_exc()}")
                 raise
+            callback = self.on_results_saved
+            if callback is not None:
+                for row in new_rows:
+                    try:
+                        callback(row)
+                    except Exception:
+                        logger.error(f"on_results_saved失敗:\n{traceback.format_exc()}")
 
     def switch_storage(self, storage_path, legacy_pickle_path=None):
         """現在のDBを閉じ、別アカウントのSQLiteへ切り替える。"""
