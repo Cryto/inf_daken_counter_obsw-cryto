@@ -511,6 +511,35 @@ class UpdateTests(unittest.TestCase):
             self.assertFalse(self.updater.check_and_update())
         self.assertEqual((self.base / 'version.txt').read_bytes(), b'old')
 
+    def test_external_updater_closes_the_app_then_does_the_download(self):
+        (self.base / 'update_daken.ps1').write_text('# test', encoding='utf-8')
+        self.updater.last_download_digest = ASSET_DIGEST
+        self.updater.check_for_updates = Mock(return_value=(True, 'v.3.1.3', ASSET_URL))
+        self.updater.confirm_update = Mock(return_value=True)
+        self.updater.create_gui = Mock()
+        self.updater.download_file = Mock()
+        with patch.object(sys, 'platform', 'win32'), \
+                patch.object(subprocess, 'CREATE_NEW_CONSOLE', 16, create=True), \
+                patch.object(subprocess, 'Popen') as popen:
+            self.assertTrue(self.updater.check_and_update())
+        args = popen.call_args.args[0]
+        self.assertEqual(args[0], 'powershell.exe')
+        self.assertIn(str(self.base / 'update_daken.ps1'), args)
+        for flag, value in (('-ProcessId', str(os.getpid())), ('-Url', ASSET_URL), ('-Tag', 'v.3.1.3'),
+                            ('-Digest', ASSET_DIGEST), ('-AppDir', str(self.base)), ('-Exe', 'notes_counter.exe')):
+            self.assertEqual(args[args.index(flag) + 1], value)
+        self.updater.download_file.assert_not_called()  # the running app downloads nothing
+        self.assertTrue(self.updater.update_pending)
+
+    def test_in_app_update_is_the_fallback_when_the_external_updater_cannot_start(self):
+        (self.base / 'update_daken.ps1').write_text('# test', encoding='utf-8')
+        with patch.object(sys, 'platform', 'win32'), \
+                patch.object(subprocess, 'CREATE_NEW_CONSOLE', 16, create=True), \
+                patch.object(subprocess, 'Popen', side_effect=OSError('no powershell')):
+            self.assertFalse(self.updater.launch_external_updater(ASSET_URL, 'v.3.1.3', None))
+        self.assertFalse(self.updater.update_pending)
+        self.assertFalse(GitHubUpdater(github_author='a', github_repo='b').launch_external_updater(ASSET_URL, 'v1', None))
+
     def test_check_result_is_available_to_manual_update_ui(self):
         self.updater.check_for_updates = Mock(return_value=(False, '3.1.2', None))
 

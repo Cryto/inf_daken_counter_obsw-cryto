@@ -67,6 +67,10 @@ if os.path.exists("template/mobile_score_viewer.html"):
 if os.path.exists("plugins"):
     include_files.append(("plugins/", "plugins/"))
 
+# 外部アップデータ(アプリを閉じてからダウンロード・更新する)
+if os.path.exists("update_daken.ps1"):
+    include_files.append(("update_daken.ps1", "update_daken.ps1"))
+
 # アイコンファイル
 if os.path.exists('src/icon.ico'):
     include_files.append(('src/icon.ico', 'src/icon.ico'))

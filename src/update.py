@@ -411,8 +411,15 @@ exit /b 1
                 result = self.confirm_update(latest_version)
                 
                 if result:
-                    self.cleanup()
                     expected_digest = self.last_download_digest
+                    # Preferred: hand over to update_daken.ps1, which closes the app and then
+                    # does the download/install in its own window.
+                    if self.launch_external_updater(download_url, latest_version, expected_digest):
+                        if self.root:
+                            self.root.destroy()
+                            self.root = None
+                        return True
+                    self.cleanup()
 
                     # 別スレッドで更新実行
                     def update_thread():
@@ -460,6 +467,35 @@ exit /b 1
             print(f"アップデート確認エラー: {e}")
             return False
     
+    def external_updater_script(self):
+        return self.base_dir / "update_daken.ps1"
+
+    def launch_external_updater(self, download_url, tag, digest):
+        """Starts update_daken.ps1, which closes this app first, then downloads and installs.
+
+        Returns False (so the in-app update below is used) when the script is missing or
+        cannot be started. On success the caller should close the app right away.
+        """
+        script = self.external_updater_script()
+        if not sys.platform.startswith('win') or not script.is_file():
+            logger.info(f"external updater not used (script: {script})")
+            return False
+        args = [
+            "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+            "-AppDir", str(self.base_dir), "-Exe", self.main_exe_name, "-ProcessId", str(os.getpid()),
+            "-Url", download_url, "-Tag", tag,
+        ]
+        if digest:
+            args += ["-Digest", digest]
+        try:
+            subprocess.Popen(args, cwd=self.base_dir, close_fds=True, creationflags=subprocess.CREATE_NEW_CONSOLE)
+        except Exception:
+            logger.error(traceback.format_exc())
+            return False
+        logger.info(f"external updater started: {args}")
+        self.update_pending = True
+        return True
+
     def restart_program(self):
         """更新を外部プロセスに引き継ぎ、メインスレッドに終了を依頼する。"""
         script_path = self.base_dir / "restart_update.bat"
