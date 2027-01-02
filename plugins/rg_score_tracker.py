@@ -4,11 +4,12 @@ Setup: copy rg_score_tracker.example.json to rg_score_tracker.json (same
 folder), fill in your site's Supabase URL, anon key and your site login, then
 turn plugins on in Tool > Plugins and restart.
 
-Nothing is sent automatically. In Tool > Plugins, press "Sync scores now" when
-you want your scores on the site. It sends the plays recorded since the last
-sync (the first time: the best of each chart from the whole play log). The site
-keeps the best of each field, so a worse play never lowers a score, and every
-play also lands in the chart's score history.
+Every play is sent to the site right after daken saves it. When daken starts it
+also sends any plays saved while it was closed or the plugin was off (the first
+time: the best of each chart from the whole play log). In Tool > Plugins,
+"Sync scores now" does the same catch-up by hand, for example after a send
+failed. The site keeps the best of each field, so a worse play never lowers a
+score, and every play also lands in the chart's score history.
 
 Daken has no song ID, so charts are matched by title + play style + difficulty
 (the note count settles songs that share a title). Plays that match no chart
@@ -29,7 +30,7 @@ import urllib.request
 from pathlib import Path
 
 PLUGIN_NAME = "rg-score-tracker sync"
-PLUGIN_DESCRIPTION = "Sends plays to your rg-score-tracker IIDX scores when you press Sync (needs rg_score_tracker.json)."
+PLUGIN_DESCRIPTION = "Sends each play to your rg-score-tracker IIDX scores after it is saved (needs rg_score_tracker.json)."
 
 # Daken's enum values (src/classes.py).
 LAMPS = [None, "FAILED", "ASSIST_CLEAR", "EASY_CLEAR", "CLEAR", "HARD_CLEAR", "EX_HARD_CLEAR", "FULL_COMBO"]
@@ -191,6 +192,7 @@ class Sync:
         self.lookup_loaded_at = 0.0
         self.reported = set()
         self.lock = threading.Lock()
+        self.caught_up = False  # True once everything saved earlier has been sent
         
     # -- state ---------------------------------------------------------------
 
@@ -241,6 +243,7 @@ class Sync:
             first = state is None or state.get("db") != db
             plays = self._read_plays(0 if first else state["lastId"], db)
             if not plays:
+                self.caught_up = True
                 return "Nothing new since the last sync."
             results = self._classify(plays)
             rows = [r for _, kind, r in results if kind == "score"]
@@ -252,11 +255,37 @@ class Sync:
                 for row in rows:
                     self.client.upsert_scores([row])
             self._save_state(plays[-1]["id"], db)  # only after everything was sent
+            self.caught_up = True
             message = f"Sent {len(rows)} score(s) from {len(plays)} play(s)" + (" (first sync: best of each chart)." if first else ".")
             if unmatched:
                 message += f" {unmatched} play(s) matched no chart (see {self.unmatched_path.name})."
             self.log.info(f"rg-score-tracker: {message}")
             return message
+
+    def on_start(self, _payload):
+        """Catch up on plays saved while daken was closed or the plugin was off."""
+        try:
+            self.sync_now()
+        except Exception:
+            self.log.exception("rg-score-tracker start-up sync failed (press Sync scores now to retry)")
+
+    def on_result(self, play):
+        """Sends a play right after daken saved it."""
+        with self.lock:
+            try:
+                (_, kind, detail), = self._classify([play])
+                if kind == "score":
+                    self.client.upsert_scores([detail])
+                    self.log.info(f"rg-score-tracker: sent {play.get('title')}")
+                # Move the saved position forward only while nothing earlier is waiting to be
+                # sent, or the next catch-up would skip those plays.
+                db = str(self.api.database_path)
+                state = self._load_state()
+                if self.caught_up and (state is None or state.get("db") == db):
+                    self._save_state(play["id"], db)
+            except Exception:
+                self.caught_up = False  # keep the position; the catch-up resends from there
+                self.log.exception("rg-score-tracker could not send a play (press Sync scores now, or restart daken, to retry)")
 
     def _read_plays(self, after_id, db):
         con = sqlite3.connect(f"file:{Path(db).resolve().as_posix()}?mode=ro", uri=True)
@@ -279,5 +308,6 @@ def register(api):
     except FileNotFoundError:
         raise RuntimeError(f"copy rg_score_tracker.example.json to {settings_path.name} and fill it in")
     sync = Sync(api, {k: str(settings[k]).strip() for k in ("supabase_url", "anon_key", "email", "password")})
-    # Nothing is sent automatically: the sync runs when you press the button.
+    api.subscribe("app_start", sync.on_start)
+    api.subscribe("result_saved", sync.on_result)
     api.add_action("Sync scores now", sync.sync_now)

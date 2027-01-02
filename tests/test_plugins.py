@@ -116,6 +116,7 @@ class StubSupabase(BaseHTTPRequestHandler):
     scores = {}
     logins = 0
     reject_first_write = False
+    fail_writes = False
 
     def log_message(self, *a):
         pass
@@ -141,6 +142,8 @@ class StubSupabase(BaseHTTPRequestHandler):
             if type(self).reject_first_write:
                 type(self).reject_first_write = False
                 return self._send(401, {})
+            if type(self).fail_writes:
+                return self._send(500, {})
             for row in body:
                 type(self).scores.setdefault(row["chart_id"], []).append(row)
             return self._send(201, body)
@@ -178,6 +181,7 @@ class RgScoreTrackerPluginTest(unittest.TestCase):
         StubSupabase.scores = {}
         StubSupabase.logins = 0
         StubSupabase.reject_first_write = False
+        StubSupabase.fail_writes = False
         self.server = HTTPServer(("127.0.0.1", 0), StubSupabase)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         (self.dir / "rg_score_tracker.json").write_text(json.dumps({
@@ -240,14 +244,39 @@ class RgScoreTrackerPluginTest(unittest.TestCase):
     def state(self):
         return json.loads((self.dir / "rg_score_tracker.state.json").read_text())
 
-    def test_nothing_is_sent_until_the_button_is_pressed(self):
+    def live_play(self, play_id, score=1400, **kw):
+        return {"id": play_id, "title": "Estella", "play_style": 0, "difficulty": 3, "lamp": 4,
+                "score": score, "bp": 9, "notes": 1000, "option_battle": 0, **kw}
+
+    def test_start_catches_up_then_each_play_is_sent_when_saved(self):
         self.manager.emit("app_start")
-        self.manager.emit("result_saved", {"id": 9, "title": "Estella", "play_style": 0, "difficulty": 3,
-                                           "lamp": 4, "score": 1400, "bp": 9, "notes": 1000, "option_battle": 0})
+        self.assertTrue(wait_for(lambda: (self.dir / "rg_score_tracker.state.json").exists()))
+        self.assertEqual(self.state()["lastId"], 5)
+        self.assertEqual(StubSupabase.scores[1][-1]["ex_score"], 1600)  # best of the history
+        before = len(StubSupabase.scores[1])
+        self.manager.emit("result_saved", self.live_play(6, score=1700, lamp=5))
+        self.assertTrue(wait_for(lambda: len(StubSupabase.scores[1]) == before + 1))
+        self.assertEqual(StubSupabase.scores[1][-1]["ex_score"], 1700)
+        self.assertTrue(wait_for(lambda: self.state()["lastId"] == 6))
+
+    def test_play_before_catch_up_is_sent_but_does_not_move_the_position(self):
+        self.manager.emit("result_saved", self.live_play(9))
+        self.assertTrue(wait_for(lambda: 1 in StubSupabase.scores))
+        time.sleep(0.3)
+        self.assertFalse((self.dir / "rg_score_tracker.state.json").exists())  # plays 1-5 are still unsent
+
+    def test_failed_send_keeps_the_position_and_the_button_resends_it(self):
+        self.sync()
+        self.add_plays({"score": 1900, "lamp": 6})  # row 6 in the database
+        StubSupabase.fail_writes = True
+        self.manager.emit("result_saved", self.live_play(6, score=1900, lamp=6))
         time.sleep(0.5)
-        self.assertEqual(StubSupabase.scores, {})
-        self.assertFalse((self.dir / "rg_score_tracker.state.json").exists())
-        self.assertIn("Sync scores now", self.manager.plugins["rg_score_tracker"].actions)
+        self.assertEqual(self.state()["lastId"], 5)
+        StubSupabase.fail_writes = False
+        message, ok = self.sync()
+        self.assertTrue(ok, message)
+        self.assertEqual(StubSupabase.scores[1][-1]["ex_score"], 1900)
+        self.assertEqual(self.state()["lastId"], 6)
 
     def test_first_sync_sends_best_per_chart_then_only_new_plays(self):
         message, ok = self.sync()
