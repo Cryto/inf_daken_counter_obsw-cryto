@@ -259,6 +259,36 @@ class RgScoreTrackerPluginTest(unittest.TestCase):
         self.assertEqual(StubSupabase.scores[1][-1]["ex_score"], 1700)
         self.assertTrue(wait_for(lambda: self.state()["lastId"] == 6))
 
+    def test_play_screen_row_waits_for_its_result_screen_and_is_sent_once(self):
+        self.sync()
+        before = self.total_sent()
+        self.manager.emit("result_saved", self.live_play(6, score=1000, lamp=None, detect_mode=1))
+        time.sleep(0.3)
+        self.assertEqual(self.total_sent(), before)  # waiting for the result screen
+        self.manager.emit("result_saved", self.live_play(6, score=1750, lamp=5, detect_mode=3))
+        self.assertTrue(wait_for(lambda: self.total_sent() == before + 1))
+        time.sleep(0.3)
+        self.assertEqual(self.total_sent(), before + 1)
+        self.assertEqual(StubSupabase.scores[1][-1]["ex_score"], 1750)
+
+    def test_play_screen_row_is_sent_as_it_is_if_no_result_screen_comes(self):
+        self.sync()
+        self.add_plays({"score": 1800, "lamp": 5})  # row 6 in the database
+        before = self.total_sent()
+        mod = sys.modules["daken_plugin_rg_score_tracker"]
+        mod.PLAY_ROW_WAIT = 0.2
+        self.manager.emit("result_saved", self.live_play(6, score=1800, lamp=5, detect_mode=1))
+        self.assertTrue(wait_for(lambda: self.total_sent() == before + 1))
+        self.assertTrue(wait_for(lambda: self.state()["lastId"] == 6))
+
+    def test_closing_daken_sends_plays_still_waiting(self):
+        self.sync()
+        self.add_plays({"score": 1850, "lamp": 5})  # row 6
+        before = self.total_sent()
+        self.manager.emit("result_saved", self.live_play(6, score=1850, lamp=5, detect_mode=1))
+        self.manager.emit("app_exit")
+        self.assertTrue(wait_for(lambda: self.total_sent() == before + 1))
+
     def test_play_before_catch_up_is_sent_but_does_not_move_the_position(self):
         self.manager.emit("result_saved", self.live_play(9))
         self.assertTrue(wait_for(lambda: 1 in StubSupabase.scores))

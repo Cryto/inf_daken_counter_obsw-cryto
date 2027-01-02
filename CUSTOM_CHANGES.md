@@ -36,7 +36,7 @@ A plugin defines `register(api)` (and optionally `PLUGIN_NAME` and `PLUGIN_DESCR
 
 Handlers run one after another on a background thread, so a slow one (a network call) never slows screen recognition. An exception in a plugin is logged and nothing else is affected. `api.plugin_dir` is the plugins folder (keep a plugin's settings there), `api.database_path` is the current account's `daken_counter.db`, `api.logger` writes to the app log. A plugin can only import what the build bundles (standard library and the app's own dependencies).
 
-Files: `src/plugins.py` (loader), `src/plugin_dialog.py` (dialog, plugin action buttons), `src/result_database.py` (`on_results_saved` callback in `save()`), `src/config.py` (`enable_plugins`, `disabled_plugins`), `notes_counter.pyw`, `src/main_window.py`, `src/ui_en.py`, `src/ui_jp.py`, `setup.py` (copies `plugins/` into the build), `tests/test_plugins.py` (`python -m unittest discover -s tests`).
+Files: `src/plugins.py` (loader), `src/plugin_dialog.py` (dialog, plugin action buttons), `src/result_database.py` (`on_results_saved` callback, called from `persist_one()` for each play stored or completed one at a time), `src/config.py` (`enable_plugins`, `disabled_plugins`), `notes_counter.pyw`, `src/main_window.py`, `src/ui_en.py`, `src/ui_jp.py`, `setup.py` (copies `plugins/` into the build), `tests/test_plugins.py` (`python -m unittest discover -s tests`).
 
 ### plugins/rg_score_tracker.py
 

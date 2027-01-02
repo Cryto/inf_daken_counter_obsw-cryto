@@ -4,7 +4,8 @@ Setup: copy rg_score_tracker.example.json to rg_score_tracker.json (same
 folder), fill in your site's Supabase URL, anon key and your site login, then
 turn plugins on in Tool > Plugins and restart.
 
-Every play is sent to the site right after daken saves it. When daken starts it
+Every play is sent to the site right after daken saves it (a few seconds after the
+play, once the result screen has completed it). When daken starts it
 also sends any plays saved while it was closed or the plugin was off (the first
 time: the best of each chart from the whole play log). In Tool > Plugins,
 "Sync scores now" does the same catch-up by hand, for example after a send
@@ -37,6 +38,8 @@ LAMPS = [None, "FAILED", "ASSIST_CLEAR", "EASY_CLEAR", "CLEAR", "HARD_CLEAR", "E
 STYLES = ["SP", "DP"]
 DIFFICULTIES = ["B", "N", "H", "A", "L"]
 PAGE = 1000
+DETECT_PLAY = 1  # daken's detect_mode for a row stored from the play screen (a result-screen row may replace it)
+PLAY_ROW_WAIT = 45.0  # seconds to wait for the result screen to finish a play row before sending it as it is
 
 
 def normalize_title(title: str) -> str:
@@ -193,6 +196,7 @@ class Sync:
         self.reported = set()
         self.lock = threading.Lock()
         self.caught_up = False  # True once everything saved earlier has been sent
+        self.pending = {}  # row id -> timer, for play-screen rows waiting for their result screen
         
     # -- state ---------------------------------------------------------------
 
@@ -270,29 +274,78 @@ class Sync:
             self.log.exception("rg-score-tracker start-up sync failed (press Sync scores now to retry)")
 
     def on_result(self, play):
-        """Sends a play right after daken saved it."""
+        """Called when daken stores a play row or finishes it from the result screen.
+
+        A row made on the play screen is completed a few seconds later by the result screen
+        (for example the clear lamp). Wait for that, so one play is sent once with its final
+        values; if the result screen never arrives, send the play row as it is after a while.
+        """
+        row_id = play.get("id")
+        if play.get("detect_mode") == DETECT_PLAY:
+            with self.lock:
+                self._cancel_pending(row_id)
+                timer = threading.Timer(PLAY_ROW_WAIT, self._send_pending, args=(row_id,))
+                timer.daemon = True
+                self.pending[row_id] = timer
+                timer.start()
+            return
         with self.lock:
+            self._cancel_pending(row_id)
+            self._send_live(play)
+
+    def _cancel_pending(self, row_id):
+        timer = self.pending.pop(row_id, None)
+        if timer is not None:
+            timer.cancel()
+
+    def _send_pending(self, row_id):
+        """The result screen did not complete this play row in time: send it as stored."""
+        with self.lock:
+            if self.pending.pop(row_id, None) is None:
+                return
             try:
-                (_, kind, detail), = self._classify([play])
-                if kind == "score":
-                    self.client.upsert_scores([detail])
-                    self.log.info(f"rg-score-tracker: sent {play.get('title')}")
-                # Move the saved position forward only while nothing earlier is waiting to be
-                # sent, or the next catch-up would skip those plays.
-                db = str(self.api.database_path)
-                state = self._load_state()
-                if self.caught_up and (state is None or state.get("db") == db):
-                    self._save_state(play["id"], db)
+                plays = self._read_plays(row_id - 1, str(self.api.database_path))
             except Exception:
-                self.caught_up = False  # keep the position; the catch-up resends from there
-                self.log.exception("rg-score-tracker could not send a play (press Sync scores now, or restart daken, to retry)")
+                self.caught_up = False
+                self.log.exception("rg-score-tracker could not read a play (press Sync scores now to retry)")
+                return
+            if plays and plays[0]["id"] == row_id:
+                self._send_live(plays[0])
+
+    def on_exit(self, _payload):
+        """Send plays still waiting for their result screen before daken closes."""
+        for row_id in list(self.pending):
+            self._send_pending_now(row_id)
+
+    def _send_pending_now(self, row_id):
+        timer = self.pending.get(row_id)
+        if timer is not None:
+            timer.cancel()
+            self._send_pending(row_id)
+
+    def _send_live(self, play):
+        """Sends one play. The caller holds self.lock."""
+        try:
+            (_, kind, detail), = self._classify([play])
+            if kind == "score":
+                self.client.upsert_scores([detail])
+                self.log.info(f"rg-score-tracker: sent {play.get('title')}")
+            # Move the saved position forward only while nothing earlier is waiting to be
+            # sent, or the next catch-up would skip those plays.
+            db = str(self.api.database_path)
+            state = self._load_state()
+            if self.caught_up and not self.pending and (state is None or state.get("db") == db):
+                self._save_state(play["id"], db)
+        except Exception:
+            self.caught_up = False  # keep the position; the catch-up resends from there
+            self.log.exception("rg-score-tracker could not send a play (press Sync scores now, or restart daken, to retry)")
 
     def _read_plays(self, after_id, db):
         con = sqlite3.connect(f"file:{Path(db).resolve().as_posix()}?mode=ro", uri=True)
         con.row_factory = sqlite3.Row
         try:
             columns = {r["name"] for r in con.execute("PRAGMA table_info(results)")}
-            wanted = [c for c in ("id", "title", "play_style", "difficulty", "lamp", "score", "bp", "notes", "timestamp", "option_battle") if c in columns]
+            wanted = [c for c in ("id", "title", "play_style", "difficulty", "lamp", "score", "bp", "notes", "timestamp", "option_battle", "detect_mode") if c in columns]
             return [dict(r) for r in con.execute(f"SELECT {', '.join(wanted)} FROM results WHERE id > ? ORDER BY id", (after_id,))]
         finally:
             con.close()
@@ -310,4 +363,5 @@ def register(api):
     sync = Sync(api, {k: str(settings[k]).strip() for k in ("supabase_url", "anon_key", "email", "password")})
     api.subscribe("app_start", sync.on_start)
     api.subscribe("result_saved", sync.on_result)
+    api.subscribe("app_exit", sync.on_exit)
     api.add_action("Sync scores now", sync.sync_now)
