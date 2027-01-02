@@ -45,6 +45,20 @@ class DatabaseQueryTests(unittest.TestCase):
         self.assertEqual(db.results[0].bp, 3)
         self.assertEqual([r.timestamp for r in db.results], [100, 110])
 
+    def test_plugin_callback_fires_for_each_play_saved_one_at_a_time(self):
+        db = self.database
+        seen = []
+        db.on_results_saved = seen.append
+        play = self._score("A", 1000, 5, 100)
+        play.detect_mode = detect_mode.play
+        self.assertEqual(db.persist_one(play), "saved")
+        self.assertEqual([r["title"] for r in seen], ["A"])
+        self.assertEqual(seen[0]["id"], play.id)
+        self.assertEqual(db.persist_one(play), "duplicate")  # nothing new, nothing sent
+        self.assertEqual(len(seen), 1)
+        db.on_results_saved = Mock(side_effect=RuntimeError("plugin bug"))
+        self.assertEqual(db.persist_one(self._score("B", 900, 3, 200)), "saved")  # a plugin error never fails the save
+
     def test_detached_bpim2_update(self):
         db = self.database
         db.persist_one(self._score('A', 123, 3, 100))
